@@ -12,16 +12,46 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Normalize project root & ensure icon
+      - name: Auto-organize Dart files & ensure icon
         run: |
-          if [ ! -f "pubspec.yaml" ] && [ -f "QuanLyCongViec_Android/pubspec.yaml" ]; then
-            cp -r QuanLyCongViec_Android/* .
-          fi
-          test -f pubspec.yaml
           python3 - << 'PY'
           from pathlib import Path
-          import struct, zlib
+          import shutil, struct, zlib, sys
 
+          root = Path(".")
+          # 1. Tìm pubspec.yaml nếu nằm trong thư mục con
+          if not (root / "pubspec.yaml").exists():
+              found = list(root.rglob("pubspec.yaml"))
+              if found:
+                  shutil.copy2(found[0], root / "pubspec.yaml")
+
+          # 2. Tự tìm và xếp đúng vị trí 6 file .dart dù nằm ở đâu trong repo
+          targets = {
+              "main.dart": Path("lib/main.dart"),
+              "models.dart": Path("lib/models.dart"),
+              "supabase_service.dart": Path("lib/supabase_service.dart"),
+              "home_screen.dart": Path("lib/screens/home_screen.dart"),
+              "login_screen.dart": Path("lib/screens/login_screen.dart"),
+              "task_detail_screen.dart": Path("lib/screens/task_detail_screen.dart"),
+          }
+          missing = []
+          for fname, dest in targets.items():
+              if dest.exists():
+                  continue
+              matches = [p for p in root.rglob(fname) if p.is_file()]
+              if matches:
+                  dest.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copy2(matches[0], dest)
+                  print(f"Moved {matches[0]} -> {dest}")
+              else:
+                  missing.append(fname)
+
+          if missing:
+              print("THIEU FILE DART TRONG REPO:", missing)
+              print("Danh sach file hien co:", [str(p) for p in root.rglob("*") if p.is_file() and ".git" not in p.parts])
+              sys.exit(1)
+
+          # 3. Tự tạo assets/icon.png 512x512 nếu thiếu
           out = Path("assets/icon.png")
           if not out.exists():
               size = 512
@@ -60,8 +90,11 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Generate Android project scaffolding
-        run: flutter create --platforms=android --org vn.qlcv --project-name qlcv_mobile .
+      - name: Generate Android folder in temp dir (never overwrite lib/)
+        run: |
+          rm -rf /tmp/qlcv_scaffold android
+          flutter create --platforms=android --org vn.qlcv --project-name qlcv_mobile /tmp/qlcv_scaffold
+          cp -r /tmp/qlcv_scaffold/android ./android
 
       - name: Configure AndroidManifest
         run: |
