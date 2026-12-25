@@ -1,0 +1,769 @@
+import 'package:flutter/material.dart';
+import '../models.dart';
+import '../supabase_service.dart';
+import 'task_detail_screen.dart';
+
+class HomeScreen extends StatefulWidget {
+  final SupabaseService service;
+  const HomeScreen({super.key, required this.service});
+
+  @override
+  State<HomeScreen> createState() => _HomeScreenState();
+}
+
+class _HomeScreenState extends State<HomeScreen> {
+  int _tabIndex = 0;
+  String _reviewBucket = 'all';
+  String _taskChip = 'all';
+  String _selectedGroup = 'Tất cả';
+  final TextEditingController _searchCtrl = TextEditingController();
+  final TextEditingController _noteSearchCtrl = TextEditingController();
+
+  @override
+  void dispose() {
+    _searchCtrl.dispose();
+    _noteSearchCtrl.dispose();
+    super.dispose();
+  }
+
+  Future<void> _openTask(TaskItem? task, {String? initialSubtaskId}) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => TaskDetailScreen(
+          service: widget.service,
+          existingTask: task,
+          initialSubtaskId: initialSubtaskId,
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _openNoteEditor([DailyNoteItem? existing]) async {
+    final titleCtrl = TextEditingController(text: existing?.tieuDe ?? '');
+    final bodyCtrl = TextEditingController(text: existing?.noiDung ?? '');
+    String loai = kNoteTypes.contains(existing?.loai) ? existing!.loai : 'Nhật ký ngày';
+    String ngay = existing?.ngayGhi ?? todayIso();
+    bool ghim = existing?.ghim ?? false;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 16,
+            bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+          ),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        existing == null ? 'Thêm ghi chú / nhật ký' : 'Sửa ghi chú',
+                        style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    IconButton(
+                      icon: Icon(ghim ? Icons.push_pin : Icons.push_pin_outlined, color: const Color(0xFFD97706)),
+                      onPressed: () => setModal(() => ghim = !ghim),
+                    ),
+                    if (existing != null)
+                      IconButton(
+                        icon: const Icon(Icons.delete_outline, color: Color(0xFFDC2626)),
+                        onPressed: () async {
+                          await widget.service.deleteNote(existing.id);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                        },
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: titleCtrl,
+                  decoration: const InputDecoration(
+                    labelText: 'Tiêu đề ghi chú *',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Expanded(
+                      child: DropdownButtonFormField<String>(
+                        value: loai,
+                        decoration: const InputDecoration(labelText: 'Loại', border: OutlineInputBorder()),
+                        items: kNoteTypes.map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(),
+                        onChanged: (v) => setModal(() => loai = v ?? 'Nhật ký ngày'),
+                      ),
+                    ),
+                    const SizedBox(width: 10),
+                    OutlinedButton.icon(
+                      icon: const Icon(Icons.event, size: 18),
+                      label: Text(formatDateVn(ngay)),
+                      onPressed: () async {
+                        final picked = await showDatePicker(
+                          context: ctx,
+                          initialDate: DateTime.tryParse(ngay) ?? DateTime.now(),
+                          firstDate: DateTime(2020),
+                          lastDate: DateTime(2035),
+                        );
+                        if (picked != null) {
+                          setModal(() {
+                            ngay =
+                                '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+                          });
+                        }
+                      },
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: bodyCtrl,
+                  maxLines: 6,
+                  decoration: const InputDecoration(
+                    labelText: 'Nội dung chi tiết',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 14),
+                FilledButton(
+                  onPressed: () async {
+                    final t = titleCtrl.text.trim();
+                    if (t.isEmpty) return;
+                    final note = DailyNoteItem(
+                      id: existing?.id ?? generateUuidV4(),
+                      ngayGhi: ngay,
+                      tieuDe: t,
+                      loai: loai,
+                      noiDung: bodyCtrl.text.trim(),
+                      nhiemVuId: existing?.nhiemVuId,
+                      ghim: ghim,
+                    );
+                    await widget.service.upsertNote(note);
+                    if (ctx.mounted) Navigator.pop(ctx);
+                  },
+                  child: const Text('Lưu ghi chú'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final s = widget.service;
+    final titles = ['Rà soát hôm nay', 'Danh sách Công việc', 'Sổ Ghi chú & Nhật ký', 'Cài đặt & Đồng bộ'];
+
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(titles[_tabIndex]),
+        actions: [
+          if (s.isLoading)
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 14),
+              child: Center(
+                child: SizedBox(
+                  width: 18,
+                  height: 18,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                ),
+              ),
+            )
+          else
+            IconButton(
+              icon: const Icon(Icons.sync),
+              tooltip: 'Đồng bộ Supabase',
+              onPressed: () => s.syncAll(),
+            ),
+        ],
+      ),
+      body: Column(
+        children: [
+          if (s.isDemo)
+            Container(
+              width: double.infinity,
+              color: const Color(0xFFFEF3C7),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: const Text(
+                'Đang ở chế độ Xem thử (Demo) — Vào tab Cài đặt để đăng xuất và kết nối Supabase.',
+                style: TextStyle(fontSize: 12, color: Color(0xFF92400E)),
+              ),
+            ),
+          if (s.lastError != null)
+            Container(
+              width: double.infinity,
+              color: const Color(0xFFFEE2E2),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              child: Text(
+                s.lastError!,
+                style: const TextStyle(fontSize: 12, color: Color(0xFF991B1B)),
+              ),
+            ),
+          Expanded(
+            child: IndexedStack(
+              index: _tabIndex,
+              children: [
+                _buildReviewTab(),
+                _buildTasksTab(),
+                _buildNotesTab(),
+                _buildSettingsTab(),
+              ],
+            ),
+          ),
+        ],
+      ),
+      floatingActionButton: _tabIndex == 1
+          ? FloatingActionButton.extended(
+              onPressed: () => _openTask(null),
+              icon: const Icon(Icons.add),
+              label: const Text('Thêm việc'),
+            )
+          : (_tabIndex == 2
+              ? FloatingActionButton.extended(
+                  onPressed: () => _openNoteEditor(),
+                  icon: const Icon(Icons.note_add_outlined),
+                  label: const Text('Ghi chú'),
+                )
+              : null),
+      bottomNavigationBar: NavigationBar(
+        selectedIndex: _tabIndex,
+        onDestinationSelected: (i) => setState(() => _tabIndex = i),
+        destinations: const [
+          NavigationDestination(icon: Icon(Icons.notifications_active_outlined), selectedIcon: Icon(Icons.notifications_active), label: 'Rà soát'),
+          NavigationDestination(icon: Icon(Icons.checklist_outlined), selectedIcon: Icon(Icons.checklist), label: 'Công việc'),
+          NavigationDestination(icon: Icon(Icons.book_outlined), selectedIcon: Icon(Icons.book), label: 'Nhật ký'),
+          NavigationDestination(icon: Icon(Icons.settings_outlined), selectedIcon: Icon(Icons.settings), label: 'Cài đặt'),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildReviewTab() {
+    final alerts = widget.service.buildDailyReviewAlerts();
+    final over = alerts.where((a) => a.bucket == 'overdue').toList();
+    final tod = alerts.where((a) => a.bucket == 'today').toList();
+    final nxt = alerts.where((a) => a.bucket == 'next_3').toList();
+
+    final shown = _reviewBucket == 'all'
+        ? alerts
+        : alerts.where((a) => a.bucket == _reviewBucket).toList();
+
+    Color bannerBg;
+    String headline;
+    if (over.isNotEmpty) {
+      bannerBg = const Color(0xFFB91C1C);
+      headline = 'CẢNH BÁO: CÓ ${over.length} MỤC QUÁ HẠN CẦN XỬ LÝ NGAY!';
+    } else if (tod.isNotEmpty) {
+      bannerBg = const Color(0xFFB45309);
+      headline = 'CHÚ Ý: CÓ ${tod.length} MỤC ĐẾN HẠN TRONG HÔM NAY';
+    } else if (nxt.isNotEmpty) {
+      bannerBg = const Color(0xFF1D4ED8);
+      headline = 'NHẮC VIỆC: ${nxt.length} MỤC ĐẾN HẠN TRONG 3 NGÀY TỚI';
+    } else {
+      bannerBg = const Color(0xFF15803D);
+      headline = 'TUYỆT VỜI! KHÔNG CÓ VIỆC QUÁ HẠN HAY GẤP';
+    }
+
+    return RefreshIndicator(
+      onRefresh: () => widget.service.syncAll(),
+      child: ListView(
+        padding: const EdgeInsets.all(12),
+        children: [
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: bannerBg,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Ngày ${formatDateVn(todayIso())}',
+                  style: const TextStyle(color: Colors.white70, fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  headline,
+                  style: const TextStyle(color: Colors.white, fontSize: 16, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 4),
+                const Text(
+                  'Chạm trực tiếp vào từng mục để mở ngay chi tiết công việc hoặc bước nhỏ.',
+                  style: TextStyle(color: Colors.white70, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+          Row(
+            children: [
+              _kpiCard('QUÁ HẠN', over.length, const Color(0xFFDC2626), 'overdue'),
+              const SizedBox(width: 8),
+              _kpiCard('HÔM NAY', tod.length, const Color(0xFFD97706), 'today'),
+              const SizedBox(width: 8),
+              _kpiCard('3 NGÀY TỚI', nxt.length, const Color(0xFF0284C7), 'next_3'),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (_reviewBucket != 'all')
+            Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: () => setState(() => _reviewBucket = 'all'),
+                icon: const Icon(Icons.filter_alt_off, size: 16),
+                label: Text('Đang lọc • Bấm để xem tất cả (${alerts.length})'),
+              ),
+            ),
+          if (shown.isEmpty)
+            const Card(
+              child: Padding(
+                padding: EdgeInsets.all(24),
+                child: Center(
+                  child: Text(
+                    'Không có công việc hay bước nhỏ nào trong mục này.',
+                    style: TextStyle(color: Color(0xFF15803D), fontWeight: FontWeight.w600),
+                  ),
+                ),
+              ),
+            )
+          else
+            ...shown.map((a) {
+              final accent = a.bucket == 'overdue'
+                  ? const Color(0xFFDC2626)
+                  : (a.bucket == 'today' ? const Color(0xFFD97706) : const Color(0xFF0284C7));
+              final tag = a.bucket == 'overdue'
+                  ? 'QUÁ HẠN ${a.daysDiff.abs()} NGÀY'
+                  : (a.bucket == 'today' ? 'HÔM NAY' : 'CÒN ${a.daysDiff} NGÀY');
+              return Card(
+                margin: const EdgeInsets.only(bottom: 8),
+                child: InkWell(
+                  borderRadius: BorderRadius.circular(14),
+                  onTap: () => _openTask(a.task, initialSubtaskId: a.isSubtask ? a.subtask?.id : null),
+                  child: Container(
+                    decoration: BoxDecoration(
+                      border: Border(left: BorderSide(color: accent, width: 5)),
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                              decoration: BoxDecoration(
+                                color: accent.withValues(alpha: 0.12),
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(tag, style: TextStyle(color: accent, fontSize: 11, fontWeight: FontWeight.bold)),
+                            ),
+                            if (a.isSubtask) ...[
+                              const SizedBox(width: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFEEF2FF),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: const Text(
+                                  'Bước nhỏ',
+                                  style: TextStyle(color: Color(0xFF4338CA), fontSize: 11, fontWeight: FontWeight.bold),
+                                ),
+                              ),
+                            ],
+                            const Spacer(),
+                            Text(
+                              'Hạn: ${formatDateVn(a.deadline)}',
+                              style: TextStyle(color: accent, fontSize: 12, fontWeight: FontWeight.bold),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 6),
+                        Text(a.title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.bold)),
+                        const SizedBox(height: 4),
+                        Text(
+                          '${a.isSubtask ? 'Thuộc: ${a.task.tenNhiemVu} • ' : ''}${a.task.nhomCongViec.isNotEmpty ? '${a.task.nhomCongViec} • ' : ''}Tiến độ: ${a.progress}%',
+                          style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            }),
+        ],
+      ),
+    );
+  }
+
+  Widget _kpiCard(String label, int count, Color color, String key) {
+    final active = _reviewBucket == key;
+    return Expanded(
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => setState(() => _reviewBucket = active ? 'all' : key),
+        child: Container(
+          padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+          decoration: BoxDecoration(
+            color: active ? color.withValues(alpha: 0.14) : Theme.of(context).cardColor,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: active ? color : const Color(0xFFE2E8F0), width: active ? 2 : 1),
+          ),
+          child: Column(
+            children: [
+              Text(
+                '$count',
+                style: TextStyle(fontSize: 22, fontWeight: FontWeight.bold, color: color),
+              ),
+              const SizedBox(height: 2),
+              Text(label, style: const TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTasksTab() {
+    final s = widget.service;
+    final kw = removeDiacritics(_searchCtrl.text.trim());
+    final groups = ['Tất cả', ...s.allGroups];
+    if (!groups.contains(_selectedGroup)) _selectedGroup = 'Tất cả';
+
+    final filtered = s.tasks.where((t) {
+      if (_selectedGroup != 'Tất cả' && t.nhomCongViec != _selectedGroup) return false;
+      final subs = s.subtasksFor(t.id);
+      if (_taskChip == 'overdue') {
+        final td = daysUntilDeadline(t.hanHoanThanh);
+        final taskHit = t.trangThai != 'Hoàn thành' && td != null && td < 0;
+        final subHit = subs.any((b) {
+          final bd = daysUntilDeadline(b.hanHoanThanh);
+          return !b.daXong && bd != null && bd < 0;
+        });
+        if (!taskHit && !subHit) return false;
+      } else if (_taskChip == 'today') {
+        final td = daysUntilDeadline(t.hanHoanThanh);
+        final taskHit = t.trangThai != 'Hoàn thành' && td == 0;
+        final subHit = subs.any((b) => !b.daXong && daysUntilDeadline(b.hanHoanThanh) == 0);
+        if (!taskHit && !subHit) return false;
+      } else if (_taskChip == 'next_3') {
+        final td = daysUntilDeadline(t.hanHoanThanh);
+        final taskHit = t.trangThai != 'Hoàn thành' && td != null && td > 0 && td <= 3;
+        final subHit = subs.any((b) {
+          final bd = daysUntilDeadline(b.hanHoanThanh);
+          return !b.daXong && bd != null && bd > 0 && bd <= 3;
+        });
+        if (!taskHit && !subHit) return false;
+      } else if (_taskChip == 'done') {
+        if (t.trangThai != 'Hoàn thành') return false;
+      } else if (_taskChip == 'active') {
+        if (t.trangThai == 'Hoàn thành') return false;
+      }
+
+      if (kw.isNotEmpty) {
+        final hay = removeDiacritics(
+          '${t.tenNhiemVu} ${t.nhomCongViec} ${t.maViec} ${t.sanPhamYeuCau} ${t.donViGiao} ${subs.map((b) => b.tieuDe).join(' ')}',
+        );
+        if (!hay.contains(kw)) return false;
+      }
+      return true;
+    }).toList();
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _searchCtrl,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: 'Tìm công việc, bước nhỏ, nhóm...',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: _searchCtrl.text.isNotEmpty
+                        ? IconButton(
+                            icon: const Icon(Icons.clear),
+                            onPressed: () {
+                              _searchCtrl.clear();
+                              setState(() {});
+                            },
+                          )
+                        : null,
+                    isDense: true,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              PopupMenuButton<String>(
+                initialValue: _selectedGroup,
+                tooltip: 'Lọc theo nhóm',
+                onSelected: (v) => setState(() => _selectedGroup = v),
+                itemBuilder: (_) => groups.map((g) => PopupMenuItem(value: g, child: Text(g))).toList(),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                  decoration: BoxDecoration(
+                    border: Border.all(color: const Color(0xFFCBD5E1)),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: const Icon(Icons.folder_outlined, size: 22),
+                ),
+              ),
+            ],
+          ),
+        ),
+        SizedBox(
+          height: 42,
+          child: ListView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            children: [
+              for (final entry in const [
+                ('all', 'Tất cả'),
+                ('overdue', 'Quá hạn'),
+                ('today', 'Hôm nay'),
+                ('next_3', '3 ngày tới'),
+                ('active', 'Chưa xong'),
+                ('done', 'Hoàn thành'),
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(right: 6),
+                  child: ChoiceChip(
+                    label: Text(entry.$2),
+                    selected: _taskChip == entry.$1,
+                    onSelected: (_) => setState(() => _taskChip = entry.$1),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: () => s.syncAll(),
+            child: filtered.isEmpty
+                ? ListView(
+                    children: const [
+                      SizedBox(height: 80),
+                      Center(child: Text('Không tìm thấy công việc phù hợp.')),
+                    ],
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(12, 6, 12, 80),
+                    itemCount: filtered.length,
+                    itemBuilder: (_, idx) {
+                      final t = filtered[idx];
+                      final subs = s.subtasksFor(t.id);
+                      final doneSubs = subs.where((b) => b.daXong).length;
+                      final diff = daysUntilDeadline(t.hanHoanThanh);
+                      final isOver = t.trangThai != 'Hoàn thành' && diff != null && diff < 0;
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        child: InkWell(
+                          borderRadius: BorderRadius.circular(14),
+                          onTap: () => _openTask(t),
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Row(
+                                  children: [
+                                    if (t.nhomCongViec.isNotEmpty)
+                                      Expanded(
+                                        child: Text(
+                                          t.nhomCongViec,
+                                          style: const TextStyle(fontSize: 11, color: Color(0xFF1E3A8A), fontWeight: FontWeight.w600),
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      )
+                                    else
+                                      const Spacer(),
+                                    if (t.hanHoanThanh.isNotEmpty)
+                                      Text(
+                                        formatDateVn(t.hanHoanThanh),
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.bold,
+                                          color: isOver ? const Color(0xFFDC2626) : const Color(0xFF475569),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  t.tenNhiemVu,
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.bold,
+                                    decoration: t.trangThai == 'Hoàn thành' ? TextDecoration.lineThrough : null,
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: ClipRRect(
+                                        borderRadius: BorderRadius.circular(6),
+                                        child: LinearProgressIndicator(
+                                          value: t.phanTramTienDo / 100.0,
+                                          minHeight: 7,
+                                          color: t.trangThai == 'Hoàn thành'
+                                              ? const Color(0xFF16A34A)
+                                              : (isOver ? const Color(0xFFDC2626) : const Color(0xFF2563EB)),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Text('${t.phanTramTienDo}%', style: const TextStyle(fontSize: 12, fontWeight: FontWeight.bold)),
+                                  ],
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  '${t.trangThai} • ${t.vaiTro} • ${t.mucUuTien}${subs.isNotEmpty ? ' • Bước nhỏ: $doneSubs/${subs.length}' : ''}',
+                                  style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildNotesTab() {
+    final s = widget.service;
+    final kw = removeDiacritics(_noteSearchCtrl.text.trim());
+    final filtered = s.notes.where((n) {
+      if (kw.isEmpty) return true;
+      return removeDiacritics('${n.tieuDe} ${n.noiDung} ${n.loai}').contains(kw);
+    }).toList();
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          child: TextField(
+            controller: _noteSearchCtrl,
+            onChanged: (_) => setState(() {}),
+            decoration: InputDecoration(
+              hintText: 'Tìm trong sổ ghi chú & nhật ký...',
+              prefixIcon: const Icon(Icons.search),
+              isDense: true,
+              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+            ),
+          ),
+        ),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: () => s.syncAll(),
+            child: filtered.isEmpty
+                ? ListView(
+                    children: const [
+                      SizedBox(height: 80),
+                      Center(child: Text('Chưa có ghi chú nào.')),
+                    ],
+                  )
+                : ListView.builder(
+                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 80),
+                    itemCount: filtered.length,
+                    itemBuilder: (_, idx) {
+                      final n = filtered[idx];
+                      return Card(
+                        margin: const EdgeInsets.only(bottom: 8),
+                        child: ListTile(
+                          leading: Icon(
+                            n.ghim ? Icons.push_pin : Icons.description_outlined,
+                            color: n.ghim ? const Color(0xFFD97706) : const Color(0xFF2563EB),
+                          ),
+                          title: Text(n.tieuDe, style: const TextStyle(fontWeight: FontWeight.bold)),
+                          subtitle: Text(
+                            '${formatDateVn(n.ngayGhi)} • ${n.loai}${n.noiDung.isNotEmpty ? '\n${n.noiDung}' : ''}',
+                            maxLines: 3,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          onTap: () => _openNoteEditor(n),
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSettingsTab() {
+    final s = widget.service;
+    return ListView(
+      padding: const EdgeInsets.all(14),
+      children: [
+        Card(
+          child: Column(
+            children: [
+              ListTile(
+                leading: const Icon(Icons.account_circle_outlined, size: 36, color: Color(0xFF1E3A8A)),
+                title: Text(s.isDemo ? 'Chế độ Xem thử (Demo)' : (s.email.isEmpty ? 'Tài khoản Supabase' : s.email)),
+                subtitle: Text(s.isDemo ? 'Dữ liệu mẫu cục bộ' : s.url),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.sync),
+                title: const Text('Đồng bộ dữ liệu ngay'),
+                subtitle: Text('Lần cuối: ${s.lastSyncTime ?? 'Chưa đồng bộ'}'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => s.syncAll(),
+              ),
+              const Divider(height: 1),
+              SwitchListTile(
+                secondary: const Icon(Icons.dark_mode_outlined),
+                title: const Text('Giao diện tối (Dark Mode)'),
+                value: s.isDark,
+                onChanged: (v) => s.toggleDarkMode(v),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        Card(
+          child: Column(
+            children: [
+              const ListTile(
+                leading: Icon(Icons.info_outline),
+                title: Text('Quản Lý Công Việc Mobile'),
+                subtitle: Text('Phiên bản $kAppVersion • Phát hành $kAppReleaseDate\nĐồng bộ 2 chiều với Quản Lý Công Việc Windows'),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.logout, color: Color(0xFFDC2626)),
+                title: const Text('Đăng xuất / Đổi tài khoản Supabase', style: TextStyle(color: Color(0xFFDC2626))),
+                onTap: () => s.logout(),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}

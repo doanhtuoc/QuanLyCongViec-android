@@ -1,0 +1,30 @@
+name: qlcv_mobile
+description: "Quản Lý Công Việc Mobile v2.1 - Đồng bộ 2 chiều Supabase với bản Windows."
+publish_to: "none"
+version: 2.1.0+21
+
+environment:
+  sdk: ">=3.2.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  http: ^1.2.2
+  shared_preferences: ^2.3.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_launcher_icons: ^0.14.1
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/icon.png
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/icon.png"
+  adaptive_icon_background: "#1E3A8A"
+  adaptive_icon_foreground: "assets/icon.png"
