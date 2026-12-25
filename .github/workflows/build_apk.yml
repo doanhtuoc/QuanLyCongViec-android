@@ -12,12 +12,41 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Normalize project root
+      - name: Normalize project root & ensure icon
         run: |
           if [ ! -f "pubspec.yaml" ] && [ -f "QuanLyCongViec_Android/pubspec.yaml" ]; then
             cp -r QuanLyCongViec_Android/* .
           fi
           test -f pubspec.yaml
+          python3 - << 'PY'
+          from pathlib import Path
+          import struct, zlib
+
+          out = Path("assets/icon.png")
+          if not out.exists():
+              size = 512
+              raw = bytearray()
+              for y in range(size):
+                  raw.append(0)
+                  t = y / (size - 1)
+                  bg = (int(30 + 7 * t), int(58 + 41 * t), int(138 + 97 * t), 255)
+                  for x in range(size):
+                      nx, ny = x / size, y / size
+                      in_box = (0.20 <= nx <= 0.80 and 0.20 <= ny <= 0.80) and not (0.25 <= nx <= 0.75 and 0.25 <= ny <= 0.75)
+                      def dseg(px, py, ax, ay, bx, by):
+                          dx, dy = bx - ax, by - ay
+                          u = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy)))
+                          return ((px - (ax + u * dx)) ** 2 + (py - (ay + u * dy)) ** 2) ** 0.5
+                      in_chk = dseg(nx, ny, 0.33, 0.52, 0.46, 0.65) <= 0.035 or dseg(nx, ny, 0.46, 0.65, 0.69, 0.38) <= 0.035
+                      raw.extend((255, 255, 255, 255) if (in_box or in_chk) else bg)
+              def chunk(tag, data):
+                  return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+              ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+              png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + chunk(b"IEND", b"")
+              out.parent.mkdir(parents=True, exist_ok=True)
+              out.write_bytes(png)
+              print("Generated assets/icon.png")
+          PY
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
