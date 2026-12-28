@@ -338,7 +338,7 @@ class SupabaseService extends ChangeNotifier {
   Future<void> deleteTask(String taskId) async {
     final idx = tasks.indexWhere((t) => t.id == taskId);
     if (idx < 0) return;
-    final t = tasks[idx]..isDeleted = true;
+    tasks[idx].isDeleted = true;
     tasks.removeAt(idx);
     notifyListeners();
     if (isDemo) return;
