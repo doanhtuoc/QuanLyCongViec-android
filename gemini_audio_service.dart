@@ -3,13 +3,118 @@ import 'dart:io';
 import 'package:http/http.dart' as http;
 import 'models.dart';
 
-const String kDefaultGeminiModel = 'gemini-2.5-flash';
+const String kDefaultGeminiModel = 'gemini-helium';
 
-const List<String> kGeminiModelChoices = [
-  'gemini-2.5-flash',
-  'gemini-2.5-pro',
-  'gemini-2.0-flash',
+class GeminiModelInfo {
+  final String id;
+  final String tier; // 'Miễn phí / Trả phí' | 'Chỉ trả phí'
+  final String badge; // '★ Khuyên dùng' | 'Tiết kiệm' | 'Mạnh mẽ' | ...
+  final String note;
+  final bool isFreeFriendly;
+
+  const GeminiModelInfo({
+    required this.id,
+    required this.tier,
+    required this.badge,
+    required this.note,
+    required this.isFreeFriendly,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'tier': tier,
+        'badge': badge,
+        'note': note,
+        'isFreeFriendly': isFreeFriendly,
+      };
+
+  factory GeminiModelInfo.fromJson(Map<String, dynamic> j) => GeminiModelInfo(
+        id: (j['id'] ?? '').toString(),
+        tier: (j['tier'] ?? 'Miễn phí / Trả phí').toString(),
+        badge: (j['badge'] ?? 'Khả dụng').toString(),
+        note: (j['note'] ?? '').toString(),
+        isFreeFriendly: j['isFreeFriendly'] != false,
+      );
+}
+
+const List<GeminiModelInfo> kGeminiModelCatalog = [
+  GeminiModelInfo(
+    id: 'gemini-helium',
+    tier: 'Miễn phí / Trả phí',
+    badge: '★ Khuyên dùng',
+    note: 'Mới nhất (12/2026): cân bằng tốt nhất giữa tốc độ, độ chuẩn và nghe ghi âm / lập biên bản.',
+    isFreeFriendly: true,
+  ),
+  GeminiModelInfo(
+    id: 'gemini-3.8-flash',
+    tier: 'Miễn phí / Trả phí',
+    badge: '★ Khuyên dùng',
+    note: 'Dòng Flash thông minh, ổn định cao cho ghi âm cuộc họp & trích xuất đầu việc hằng ngày.',
+    isFreeFriendly: true,
+  ),
+  GeminiModelInfo(
+    id: 'gemini-3.5-flash-lite',
+    tier: 'Miễn phí / Trả phí',
+    badge: 'Tiết kiệm',
+    note: 'Siêu nhanh, hạn mức miễn phí rộng, hợp tóm tắt nhanh và ghi chú ngắn.',
+    isFreeFriendly: true,
+  ),
+  GeminiModelInfo(
+    id: 'gemini-4-hydrogen',
+    tier: 'Miễn phí / Trả phí',
+    badge: 'Mạnh mẽ',
+    note: 'Dòng Gemini 4 có gói miễn phí, xử lý tốt cuộc họp dài và nội dung phức tạp.',
+    isFreeFriendly: true,
+  ),
+  GeminiModelInfo(
+    id: 'gemini-4-neon',
+    tier: 'Chỉ trả phí',
+    badge: 'Chuyên sâu',
+    note: 'Suy luận cấp cao, phản hồi nhanh (yêu cầu tài khoản Google Cloud đã bật thanh toán).',
+    isFreeFriendly: false,
+  ),
+  GeminiModelInfo(
+    id: 'gemini-4-carbon',
+    tier: 'Chỉ trả phí',
+    badge: 'Mạnh nhất',
+    note: 'Suy luận sâu nhất cho cuộc họp nhiều nội dung phức tạp (yêu cầu bật thanh toán).',
+    isFreeFriendly: false,
+  ),
 ];
+
+const List<String> _kDeprecatedPrefixes = [
+  'gemini-1.0',
+  'gemini-1.5',
+  'gemini-2.0',
+  'gemini-2.5',
+];
+
+const Set<String> _kDeprecatedIds = {
+  'gemini-4-argon',
+  'gemini-4-argon-cyber-permissive',
+  'gemini-3.5-flash',
+  'gemini-3.7-flash',
+  'gemini-3-pro-preview',
+  'gemini-3.1-flash-lite-preview',
+  'gemini-3.1-flash-image-preview',
+  'gemini-3-pro-image-preview',
+  'gemini-omni-flash-preview',
+};
+
+bool isDeprecatedGeminiModel(String? modelId) {
+  final low = (modelId ?? '').trim().toLowerCase();
+  if (low.isEmpty) return true;
+  if (_kDeprecatedIds.contains(low)) return true;
+  return _kDeprecatedPrefixes.any((p) => low.startsWith(p));
+}
+
+String normalizeGeminiModel(String? modelId) {
+  final clean = (modelId ?? '').trim();
+  if (clean.isEmpty || isDeprecatedGeminiModel(clean)) {
+    return kDefaultGeminiModel;
+  }
+  return clean;
+}
 
 class ExtractedVoiceTask {
   String tenNhiemVu;
@@ -33,16 +138,88 @@ class AudioAiResult {
   final String suggestedTitle;
   final String content;
   final List<ExtractedVoiceTask> tasks;
+  final String resolvedModel;
 
   AudioAiResult({
     required this.suggestedTitle,
     required this.content,
     this.tasks = const [],
+    this.resolvedModel = kDefaultGeminiModel,
   });
 }
 
 class GeminiAudioService {
   static const int _inlineLimitBytes = 18 * 1024 * 1024; // 18 MB
+
+  /// Tải danh sách model Gemini đang hoạt động trực tiếp từ API Key của người dùng.
+  static Future<List<GeminiModelInfo>> fetchAvailableModels(String apiKey) async {
+    final cleanKey = apiKey.trim();
+    if (cleanKey.isEmpty) {
+      throw Exception('Vui lòng nhập Gemini API Key trước khi tải danh sách model.');
+    }
+    final uri = Uri.parse(
+      'https://generativelanguage.googleapis.com/v1beta/models?key=${Uri.encodeQueryComponent(cleanKey)}',
+    );
+    final resp = await http.get(uri).timeout(const Duration(seconds: 20));
+    if (resp.statusCode >= 400) {
+      String detail = resp.body;
+      try {
+        final err = jsonDecode(resp.body);
+        if (err is Map && err['error'] is Map && err['error']['message'] != null) {
+          detail = err['error']['message'].toString();
+        }
+      } catch (_) {}
+      throw Exception('Không tải được danh sách model (${resp.statusCode}): $detail');
+    }
+
+    final decoded = jsonDecode(resp.body);
+    final catalogMap = {for (final m in kGeminiModelCatalog) m.id: m};
+    final out = <GeminiModelInfo>[];
+    final seen = <String>{};
+
+    if (decoded is Map && decoded['models'] is List) {
+      for (final raw in (decoded['models'] as List)) {
+        if (raw is! Map) continue;
+        final methods = raw['supportedGenerationMethods'];
+        if (methods is List && !methods.contains('generateContent')) continue;
+
+        String name = (raw['name'] ?? '').toString().trim();
+        if (name.startsWith('models/')) {
+          name = name.substring('models/'.length);
+        }
+        if (name.isEmpty || !name.toLowerCase().contains('gemini')) continue;
+        if (isDeprecatedGeminiModel(name)) continue;
+        if (name.toLowerCase().contains('embedding') || name.toLowerCase().contains('tts')) continue;
+        if (!seen.add(name)) continue;
+
+        if (catalogMap.containsKey(name)) {
+          out.add(catalogMap[name]!);
+        } else {
+          final low = name.toLowerCase();
+          final isPaid = low.contains('pro') || low.contains('carbon') || low.contains('neon') || low.contains('ultra');
+          out.add(
+            GeminiModelInfo(
+              id: name,
+              tier: isPaid ? 'Có thể cần trả phí' : 'Miễn phí / Trả phí',
+              badge: low.contains('flash') || low.contains('helium') ? 'Nhanh' : 'Khả dụng',
+              note: (raw['description'] ?? 'Model khả dụng từ API Key của bạn.').toString(),
+              isFreeFriendly: !isPaid,
+            ),
+          );
+        }
+      }
+    }
+
+    // Ưu tiên đưa các model khuyên dùng trong catalog lên đầu theo đúng thứ tự
+    final order = {for (var i = 0; i < kGeminiModelCatalog.length; i++) kGeminiModelCatalog[i].id: i};
+    out.sort((a, b) {
+      final oa = order[a.id] ?? 999;
+      final ob = order[b.id] ?? 999;
+      if (oa != ob) return oa.compareTo(ob);
+      return a.id.compareTo(b.id);
+    });
+    return out.isNotEmpty ? out : List<GeminiModelInfo>.from(kGeminiModelCatalog);
+  }
 
   /// Phân tích file ghi âm (.m4a) thành Biên bản cuộc họp hoặc Tóm tắt nhanh bằng Gemini API.
   static Future<AudioAiResult> analyzeAudio({
@@ -56,7 +233,7 @@ class GeminiAudioService {
     if (cleanKey.isEmpty) {
       throw Exception('Chưa nhập Gemini API Key. Vui lòng vào tab Cài đặt hoặc nhập trực tiếp bên dưới.');
     }
-    final cleanModel = model.trim().isEmpty ? kDefaultGeminiModel : model.trim();
+    final cleanModel = normalizeGeminiModel(model);
     final file = File(audioPath);
     if (!await file.exists()) {
       throw Exception('Không tìm thấy tệp ghi âm trên máy.');
@@ -134,28 +311,55 @@ Chỉ trả về JSON hợp lệ theo mẫu sau (không bọc thêm chữ thừa
       };
     }
 
-    final uri = Uri.parse(
-      'https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent?key=${Uri.encodeQueryComponent(cleanKey)}',
-    );
-    final resp = await http
-        .post(
-          uri,
-          headers: {'Content-Type': 'application/json'},
-          body: jsonEncode({
-            'contents': [
-              {
-                'parts': [
-                  {'text': prompt},
-                  audioPart,
-                ],
-              }
-            ],
-            'generationConfig': {
-              'temperature': 0.2,
-            },
-          }),
-        )
-        .timeout(const Duration(seconds: 120));
+    Future<http.Response> sendWithModel(String targetModel) {
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$targetModel:generateContent?key=${Uri.encodeQueryComponent(cleanKey)}',
+      );
+      return http
+          .post(
+            uri,
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'contents': [
+                {
+                  'parts': [
+                    {'text': prompt},
+                    audioPart,
+                  ],
+                }
+              ],
+              'generationConfig': {
+                'temperature': 0.2,
+              },
+            }),
+          )
+          .timeout(const Duration(seconds: 120));
+    }
+
+    String usedModel = cleanModel;
+    http.Response resp = await sendWithModel(usedModel);
+
+    // Tự động dự phòng (Auto-Fallback): nếu model cũ bị 404/ngừng hỗ trợ hoặc 503/429 quá tải,
+    // tự gọi API lấy danh sách model đang hoạt động và chạy lại ngay lập tức.
+    if (resp.statusCode == 404 || resp.statusCode == 400 || resp.statusCode == 429 || resp.statusCode == 503) {
+      final lowBody = resp.body.toLowerCase();
+      final shouldFallback = resp.statusCode == 404 ||
+          resp.statusCode == 503 ||
+          resp.statusCode == 429 ||
+          lowBody.contains('not found') ||
+          lowBody.contains('deprecated') ||
+          lowBody.contains('not supported');
+      if (shouldFallback) {
+        try {
+          final live = await fetchAvailableModels(cleanKey);
+          final fallbackModel = pickBestFallbackModel(live, excludeId: usedModel);
+          if (fallbackModel != null && fallbackModel.isNotEmpty) {
+            usedModel = fallbackModel;
+            resp = await sendWithModel(usedModel);
+          }
+        } catch (_) {}
+      }
+    }
 
     if (resp.statusCode >= 400) {
       String detail = resp.body;
@@ -185,7 +389,7 @@ Chỉ trả về JSON hợp lệ theo mẫu sau (không bọc thêm chữ thừa
       throw Exception('Gemini không trả về nội dung phân tích. Vui lòng thử lại.');
     }
 
-    return _parseResponse(rawText, mode, topicHint);
+    return _parseResponse(rawText, mode, topicHint, resolvedModel: usedModel);
   }
 
   static Future<String> _uploadToGeminiFiles(List<int> bytes, String apiKey) async {
@@ -236,7 +440,23 @@ Chỉ trả về JSON hợp lệ theo mẫu sau (không bọc thêm chữ thừa
     return fileUri;
   }
 
-  static AudioAiResult _parseResponse(String rawText, String mode, String topicHint) {
+  static String? pickBestFallbackModel(List<GeminiModelInfo> models, {String excludeId = ''}) {
+    final ex = excludeId.trim().toLowerCase();
+    for (final m in models) {
+      if (m.id.toLowerCase() != ex && m.isFreeFriendly) return m.id;
+    }
+    for (final m in models) {
+      if (m.id.toLowerCase() != ex) return m.id;
+    }
+    return null;
+  }
+
+  static AudioAiResult _parseResponse(
+    String rawText,
+    String mode,
+    String topicHint, {
+    String resolvedModel = kDefaultGeminiModel,
+  }) {
     final fallbackTitle = topicHint.trim().isNotEmpty
         ? topicHint.trim()
         : (mode == 'minutes' ? 'Biên bản họp ${formatDateVn(todayIso())}' : 'Tóm tắt ghi âm ${formatDateVn(todayIso())}');
@@ -286,17 +506,18 @@ Chỉ trả về JSON hợp lệ theo mẫu sau (không bọc thêm chữ thừa
               suggestedTitle: title.isNotEmpty ? title : fallbackTitle,
               content: body,
               tasks: tasks,
+              resolvedModel: resolvedModel,
             );
           }
         }
       } catch (_) {}
     }
 
-    // Fallback: trả về toàn bộ văn bản nếu AI không bọc JSON
     return AudioAiResult(
       suggestedTitle: fallbackTitle,
       content: cleaned,
       tasks: const [],
+      resolvedModel: resolvedModel,
     );
   }
 }
