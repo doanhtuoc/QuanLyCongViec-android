@@ -377,3 +377,48 @@ class ReviewAlertItem {
   String get priority => isSubtask ? (subtask?.mucUuTien ?? 'Trung bình') : task.mucUuTien;
   int get progress => isSubtask ? (subtask?.phanTramTienDo ?? 0) : task.phanTramTienDo;
 }
+
+
+class SavedRecordingItem {
+  final String id;
+  final String filePath;
+  String title;
+  final String createdAt;
+  final int durationSeconds;
+  final int fileSizeBytes;
+  bool isProcessed;
+
+  SavedRecordingItem({
+    required this.id,
+    required this.filePath,
+    required this.title,
+    required this.createdAt,
+    required this.durationSeconds,
+    required this.fileSizeBytes,
+    this.isProcessed = false,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'filePath': filePath,
+        'title': title,
+        'createdAt': createdAt,
+        'durationSeconds': durationSeconds,
+        'fileSizeBytes': fileSizeBytes,
+        'isProcessed': isProcessed,
+      };
+
+  factory SavedRecordingItem.fromJson(Map<String, dynamic> j) => SavedRecordingItem(
+        id: (j['id'] ?? '').toString(),
+        filePath: (j['filePath'] ?? '').toString(),
+        title: (j['title'] ?? 'Ghi âm').toString(),
+        createdAt: (j['createdAt'] ?? '').toString(),
+        durationSeconds: (j['durationSeconds'] is int)
+            ? j['durationSeconds'] as int
+            : int.tryParse('${j['durationSeconds'] ?? 0}') ?? 0,
+        fileSizeBytes: (j['fileSizeBytes'] is int)
+            ? j['fileSizeBytes'] as int
+            : int.tryParse('${j['fileSizeBytes'] ?? 0}') ?? 0,
+        isProcessed: j['isProcessed'] == true,
+      );
+}

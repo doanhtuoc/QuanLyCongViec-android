@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -16,6 +17,9 @@ class SupabaseService extends ChangeNotifier {
   static const _kDark = 'qlcv_dark_mode';
   static const _kGeminiKey = 'qlcv_gemini_key';
   static const _kGeminiModel = 'qlcv_gemini_model';
+  static const _kGeminiModelsCache = 'qlcv_gemini_models_cache';
+  static const _kGeminiModelsTs = 'qlcv_gemini_models_ts';
+  static const _kSavedRecs = 'qlcv_saved_recordings';
 
   String url = '';
   String anonKey = '';
@@ -27,6 +31,8 @@ class SupabaseService extends ChangeNotifier {
   bool isDark = false;
   String geminiApiKey = '';
   String geminiModel = kDefaultGeminiModel;
+  List<GeminiModelInfo> cachedGeminiModels = List<GeminiModelInfo>.from(kGeminiModelCatalog);
+  int geminiModelsUpdatedAtMs = 0;
   bool isLoading = false;
   String? lastSyncTime;
   String? lastError;
@@ -35,6 +41,7 @@ class SupabaseService extends ChangeNotifier {
   List<SubtaskItem> subtasks = [];
   List<ResultLogItem> logs = [];
   List<DailyNoteItem> notes = [];
+  List<SavedRecordingItem> savedRecordings = [];
 
   bool get isAuthenticated => isDemo || (accessToken.isNotEmpty && url.isNotEmpty && anonKey.isNotEmpty);
 
@@ -49,13 +56,49 @@ class SupabaseService extends ChangeNotifier {
     isDemo = prefs.getBool(_kDemo) ?? false;
     isDark = prefs.getBool(_kDark) ?? false;
     geminiApiKey = prefs.getString(_kGeminiKey) ?? '';
-    final savedModel = (prefs.getString(_kGeminiModel) ?? '').trim();
-    geminiModel = savedModel.isNotEmpty ? savedModel : kDefaultGeminiModel;
+    geminiModel = normalizeGeminiModel(prefs.getString(_kGeminiModel));
+    geminiModelsUpdatedAtMs = prefs.getInt(_kGeminiModelsTs) ?? 0;
+    final rawCache = prefs.getString(_kGeminiModelsCache);
+    if (rawCache != null && rawCache.trim().isNotEmpty) {
+      try {
+        final list = jsonDecode(rawCache);
+        if (list is List && list.isNotEmpty) {
+          cachedGeminiModels = list
+              .whereType<Map>()
+              .map((e) => GeminiModelInfo.fromJson(Map<String, dynamic>.from(e)))
+              .where((m) => m.id.isNotEmpty && !isDeprecatedGeminiModel(m.id))
+              .toList();
+        }
+      } catch (_) {}
+    }
+    if (cachedGeminiModels.isEmpty) {
+      cachedGeminiModels = List<GeminiModelInfo>.from(kGeminiModelCatalog);
+    }
+    final rawRecs = prefs.getString(_kSavedRecs);
+    if (rawRecs != null && rawRecs.trim().isNotEmpty) {
+      try {
+        final list = jsonDecode(rawRecs);
+        if (list is List) {
+          final loaded = <SavedRecordingItem>[];
+          for (final item in list.whereType<Map>()) {
+            final rec = SavedRecordingItem.fromJson(Map<String, dynamic>.from(item));
+            if (rec.filePath.isNotEmpty && File(rec.filePath).existsSync()) {
+              loaded.add(rec);
+            }
+          }
+          savedRecordings = loaded;
+        }
+      } catch (_) {}
+    }
     notifyListeners();
     if (isDemo) {
       _loadDemoData();
     } else if (isAuthenticated) {
       await syncAll();
+    }
+    if (geminiApiKey.isNotEmpty) {
+      // Làm mới danh sách model ngầm định kỳ mỗi 7 ngày (không chặn khởi động)
+      refreshGeminiModels(force: false);
     }
   }
 
@@ -66,14 +109,80 @@ class SupabaseService extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> _persistSavedRecordings() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kSavedRecs, jsonEncode(savedRecordings.map((r) => r.toJson()).toList()));
+  }
+
+  Future<void> addSavedRecording(SavedRecordingItem rec) async {
+    savedRecordings.removeWhere((r) => r.id == rec.id || r.filePath == rec.filePath);
+    savedRecordings.insert(0, rec);
+    notifyListeners();
+    await _persistSavedRecordings();
+  }
+
+  Future<void> markRecordingProcessed(String id, {String? newTitle}) async {
+    final idx = savedRecordings.indexWhere((r) => r.id == id);
+    if (idx >= 0) {
+      savedRecordings[idx].isProcessed = true;
+      if (newTitle != null && newTitle.trim().isNotEmpty) {
+        savedRecordings[idx].title = newTitle.trim();
+      }
+      notifyListeners();
+      await _persistSavedRecordings();
+    }
+  }
+
+  Future<void> deleteSavedRecording(String id) async {
+    final idx = savedRecordings.indexWhere((r) => r.id == id);
+    if (idx >= 0) {
+      final path = savedRecordings[idx].filePath;
+      savedRecordings.removeAt(idx);
+      notifyListeners();
+      await _persistSavedRecordings();
+      try {
+        final f = File(path);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
+  }
+
   Future<void> saveGeminiSettings({required String apiKey, required String model}) async {
     geminiApiKey = apiKey.trim();
-    final cleanModel = model.trim();
-    geminiModel = cleanModel.isNotEmpty ? cleanModel : kDefaultGeminiModel;
+    geminiModel = normalizeGeminiModel(model);
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_kGeminiKey, geminiApiKey);
     await prefs.setString(_kGeminiModel, geminiModel);
     notifyListeners();
+  }
+
+  Future<List<GeminiModelInfo>> refreshGeminiModels({bool force = false, String? overrideKey}) async {
+    final key = (overrideKey ?? geminiApiKey).trim();
+    if (key.isEmpty) return cachedGeminiModels;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+    if (!force && geminiModelsUpdatedAtMs > 0 && (nowMs - geminiModelsUpdatedAtMs) < sevenDaysMs) {
+      return cachedGeminiModels;
+    }
+    try {
+      final live = await GeminiAudioService.fetchAvailableModels(key);
+      if (live.isNotEmpty) {
+        cachedGeminiModels = live;
+        geminiModelsUpdatedAtMs = nowMs;
+        if (!live.any((m) => m.id == geminiModel)) {
+          geminiModel = live.first.id;
+        }
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_kGeminiModelsCache, jsonEncode(live.map((m) => m.toJson()).toList()));
+        await prefs.setInt(_kGeminiModelsTs, nowMs);
+        await prefs.setString(_kGeminiModel, geminiModel);
+        notifyListeners();
+      }
+      return cachedGeminiModels;
+    } catch (_) {
+      if (force) rethrow;
+      return cachedGeminiModels;
+    }
   }
 
   Future<void> login({

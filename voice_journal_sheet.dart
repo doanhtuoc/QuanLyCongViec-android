@@ -9,7 +9,13 @@ import '../supabase_service.dart';
 
 class VoiceJournalSheet extends StatefulWidget {
   final SupabaseService service;
-  const VoiceJournalSheet({super.key, required this.service});
+  final SavedRecordingItem? initialRecording;
+
+  const VoiceJournalSheet({
+    super.key,
+    required this.service,
+    this.initialRecording,
+  });
 
   @override
   State<VoiceJournalSheet> createState() => _VoiceJournalSheetState();
@@ -27,10 +33,12 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
   bool _isAnalyzing = false;
   bool _isSaving = false;
   bool _createExtractedTasks = true;
+  bool _deleteAudioAfterSave = false;
 
   String _mode = 'minutes'; // 'minutes' | 'summary'
   String _noteType = 'Ghi chú họp';
   String? _recordedPath;
+  String? _savedRecordingId;
   int _elapsedSeconds = 0;
   int _fileSizeBytes = 0;
   double _ampLevel = 0.0;
@@ -44,6 +52,14 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
   void initState() {
     super.initState();
     _inlineKeyCtrl.text = widget.service.geminiApiKey;
+    final rec = widget.initialRecording;
+    if (rec != null) {
+      _recordedPath = rec.filePath;
+      _savedRecordingId = rec.id;
+      _elapsedSeconds = rec.durationSeconds;
+      _fileSizeBytes = rec.fileSizeBytes;
+      _topicCtrl.text = rec.title;
+    }
   }
 
   @override
@@ -69,6 +85,12 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
     return '${(bytes / (1024 * 1024)).toStringAsFixed(2)} MB';
   }
 
+  String _nowDisplay() {
+    final n = DateTime.now();
+    return '${n.day.toString().padLeft(2, '0')}/${n.month.toString().padLeft(2, '0')}/${n.year} '
+        '${n.hour.toString().padLeft(2, '0')}:${n.minute.toString().padLeft(2, '0')}';
+  }
+
   Future<void> _startRecording() async {
     setState(() => _errorMsg = null);
     try {
@@ -78,11 +100,13 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
         return;
       }
 
-      // Xóa tệp tạm cũ nếu có
-      await _cleanupTempFile();
-
-      final dir = await getTemporaryDirectory();
-      final outPath = '${dir.path}/qlcv_rec_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      // Lưu bền vững trong thư mục ứng dụng (không bị hệ điều hành xóa khi mất mạng)
+      final appDir = await getApplicationDocumentsDirectory();
+      final recDir = Directory('${appDir.path}/recordings');
+      if (!await recDir.exists()) {
+        await recDir.create(recursive: true);
+      }
+      final outPath = '${recDir.path}/qlcv_rec_${DateTime.now().millisecondsSinceEpoch}.m4a';
       await _recorder.start(
         const RecordConfig(
           encoder: AudioEncoder.aacLc,
@@ -113,6 +137,7 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
         _isRecording = true;
         _isPaused = false;
         _recordedPath = null;
+        _savedRecordingId = null;
         _elapsedSeconds = 0;
         _fileSizeBytes = 0;
         _ampLevel = 0.15;
@@ -151,29 +176,40 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
       if (path != null && await File(path).exists()) {
         size = await File(path).length();
       }
+      String? recId;
+      if (path != null && size > 0) {
+        recId = generateUuidV4();
+        final recTitle = _topicCtrl.text.trim().isNotEmpty
+            ? _topicCtrl.text.trim()
+            : 'Ghi âm ${_nowDisplay()}';
+        await widget.service.addSavedRecording(
+          SavedRecordingItem(
+            id: recId,
+            filePath: path,
+            title: recTitle,
+            createdAt: _nowDisplay(),
+            durationSeconds: _elapsedSeconds,
+            fileSizeBytes: size,
+            isProcessed: false,
+          ),
+        );
+      }
+      if (!mounted) return;
       setState(() {
         _isRecording = false;
         _isPaused = false;
         _ampLevel = 0.0;
         _recordedPath = path;
+        _savedRecordingId = recId;
         _fileSizeBytes = size;
       });
     } catch (e) {
+      if (!mounted) return;
       setState(() {
         _isRecording = false;
         _isPaused = false;
         _errorMsg = 'Lỗi dừng ghi âm: $e';
       });
-    }
-  }
-
-  Future<void> _cleanupTempFile() async {
-    final p = _recordedPath;
-    if (p != null && p.isNotEmpty) {
-      try {
-        final f = File(p);
-        if (await f.exists()) await f.delete();
-      } catch (_) {}
     }
   }
 
@@ -193,7 +229,7 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
       );
     }
     if (key.isEmpty) {
-      setState(() => _errorMsg = 'Vui lòng nhập Gemini API Key bên dưới (hoặc trong tab Cài đặt) để chuyển ghi âm thành biên bản.');
+      setState(() => _errorMsg = 'Vui lòng nhập Gemini API Key bên dưới (hoặc trong tab Cài đặt). Tệp ghi âm của bạn đã được lưu an toàn trên máy.');
       return;
     }
 
@@ -210,6 +246,9 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
         mode: _mode,
         topicHint: _topicCtrl.text.trim(),
       );
+      if (res.resolvedModel.isNotEmpty && res.resolvedModel != widget.service.geminiModel) {
+        await widget.service.saveGeminiSettings(apiKey: key, model: res.resolvedModel);
+      }
       if (!mounted) return;
       setState(() {
         _titleCtrl.text = res.suggestedTitle;
@@ -220,7 +259,16 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
       });
     } catch (e) {
       if (!mounted) return;
-      setState(() => _errorMsg = e.toString().replaceFirst('Exception: ', ''));
+      final rawErr = e.toString().replaceFirst('Exception: ', '');
+      final isNetErr = rawErr.toLowerCase().contains('socket') ||
+          rawErr.toLowerCase().contains('failed host lookup') ||
+          rawErr.toLowerCase().contains('timeout') ||
+          rawErr.toLowerCase().contains('clientexception');
+      setState(() {
+        _errorMsg = isNetErr
+            ? 'Không có kết nối Internet. Tệp ghi âm đã được lưu an toàn trên máy (mục "Ghi âm đã lưu" trong tab Nhật ký) — khi có mạng bạn chỉ cần mở lại và bấm Phân tích AI.'
+            : '$rawErr\n(Tệp ghi âm vẫn được lưu an toàn trên máy để bạn thử lại sau.)';
+      });
     } finally {
       if (mounted) setState(() => _isAnalyzing = false);
     }
@@ -269,14 +317,26 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
         }
       }
 
-      await _cleanupTempFile();
+      if (_savedRecordingId != null) {
+        if (_deleteAudioAfterSave) {
+          await widget.service.deleteSavedRecording(_savedRecordingId!);
+        } else {
+          await widget.service.markRecordingProcessed(_savedRecordingId!, newTitle: title);
+        }
+      }
+
       if (!mounted) return;
-      Navigator.pop(context, createdTasks > 0 ? 'Đã lưu nhật ký và tạo $createdTasks công việc.' : 'Đã lưu vào Sổ Nhật ký & đồng bộ Supabase.');
+      Navigator.pop(
+        context,
+        createdTasks > 0
+            ? 'Đã lưu nhật ký và tạo $createdTasks công việc.'
+            : 'Đã lưu vào Sổ Nhật ký & đồng bộ Supabase.',
+      );
     } catch (e) {
       if (mounted) {
         setState(() {
           _isSaving = false;
-          _errorMsg = 'Lỗi lưu dữ liệu: $e';
+          _errorMsg = 'Lỗi lưu dữ liệu: $e\n(Tệp ghi âm gốc vẫn được lưu an toàn trên máy.)';
         });
       }
     }
@@ -306,20 +366,19 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
                 children: [
                   const Icon(Icons.mic, color: Color(0xFFDC2626)),
                   const SizedBox(width: 8),
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      'Ghi âm -> Biên bản / Tóm tắt AI',
-                      style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                      widget.initialRecording != null
+                          ? 'Phân tích tệp ghi âm đã lưu'
+                          : 'Ghi âm -> Biên bản / Tóm tắt AI',
+                      style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
                     ),
                   ),
                   IconButton(
                     icon: const Icon(Icons.close),
                     onPressed: _isRecording || _isAnalyzing
                         ? null
-                        : () async {
-                            await _cleanupTempFile();
-                            if (context.mounted) Navigator.pop(context);
-                          },
+                        : () => Navigator.pop(context),
                   ),
                 ],
               ),
@@ -363,8 +422,9 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
                       _isRecording
                           ? (_isPaused ? 'Đang tạm dừng ghi âm...' : 'Đang ghi âm trực tiếp (AAC 16kHz)...')
                           : (_recordedPath != null
-                              ? 'Đã ghi xong • Dung lượng: ${_fmtSize(_fileSizeBytes)}'
-                              : 'Bấm nút bên dưới để bắt đầu ghi âm'),
+                              ? 'Đã lưu tệp trên máy • Dung lượng: ${_fmtSize(_fileSizeBytes)}'
+                              : 'Bấm nút bên dưới để bắt đầu ghi âm (tự lưu ngay cả khi mất mạng)'),
+                      textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
                     ),
                     if (_isRecording) ...[
@@ -389,7 +449,7 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
                             ),
                             onPressed: _isAnalyzing ? null : _startRecording,
                             icon: const Icon(Icons.fiber_manual_record),
-                            label: Text(_recordedPath == null ? 'Bắt đầu ghi âm' : 'Ghi âm lại'),
+                            label: Text(_recordedPath == null ? 'Bắt đầu ghi âm' : 'Ghi âm bản mới'),
                           )
                         else ...[
                           OutlinedButton.icon(
@@ -404,7 +464,7 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
                             ),
                             onPressed: _stopRecording,
                             icon: const Icon(Icons.stop),
-                            label: const Text('Dừng ghi âm'),
+                            label: const Text('Dừng & Lưu'),
                           ),
                         ],
                       ],
@@ -465,6 +525,17 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
                         : (_mode == 'minutes' ? 'Chuyển thành Biên bản cuộc họp' : 'Tóm tắt nhanh bằng AI'),
                   ),
                 ),
+                const SizedBox(height: 6),
+                OutlinedButton.icon(
+                  onPressed: _isAnalyzing
+                      ? null
+                      : () => Navigator.pop(
+                            context,
+                            'Đã lưu tệp ghi âm trên máy — mở lại trong mục "Ghi âm đã lưu" khi có mạng.',
+                          ),
+                  icon: const Icon(Icons.save_alt, size: 18),
+                  label: const Text('Để sau (đã lưu file trên máy, xử lý khi có mạng)'),
+                ),
               ],
 
               if (_errorMsg != null) ...[
@@ -500,7 +571,7 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
                 ),
                 const SizedBox(height: 8),
                 DropdownButtonFormField<String>(
-                  value: kNoteTypes.contains(_noteType) ? _noteType : 'Ghi chú họp',
+                  initialValue: kNoteTypes.contains(_noteType) ? _noteType : 'Ghi chú họp',
                   decoration: const InputDecoration(labelText: 'Phân loại', border: OutlineInputBorder()),
                   items: kNoteTypes.map((v) => DropdownMenuItem(value: v, child: Text(v))).toList(),
                   onChanged: (v) => setState(() => _noteType = v ?? 'Ghi chú họp'),
@@ -541,7 +612,17 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
                       ),
                     ),
                 ],
-                const SizedBox(height: 12),
+                CheckboxListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  value: _deleteAudioAfterSave,
+                  onChanged: (v) => setState(() => _deleteAudioAfterSave = v ?? false),
+                  title: const Text(
+                    'Xóa tệp ghi âm gốc sau khi lưu xong (mặc định giữ lại trên máy)',
+                    style: TextStyle(fontSize: 12),
+                  ),
+                ),
+                const SizedBox(height: 8),
                 FilledButton.icon(
                   onPressed: _isSaving ? null : _saveToJournal,
                   icon: _isSaving

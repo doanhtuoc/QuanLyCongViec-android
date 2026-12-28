@@ -42,14 +42,17 @@ class _HomeScreenState extends State<HomeScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _openVoiceJournal() async {
+  Future<void> _openVoiceJournal({SavedRecordingItem? initialRecording}) async {
     final msg = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       useSafeArea: true,
       isDismissible: false,
       enableDrag: false,
-      builder: (_) => VoiceJournalSheet(service: widget.service),
+      builder: (_) => VoiceJournalSheet(
+        service: widget.service,
+        initialRecording: initialRecording,
+      ),
     );
     if (!mounted) return;
     setState(() {});
@@ -58,36 +61,153 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  String _fmtRecDuration(int secs) {
+    final m = (secs ~/ 60).toString().padLeft(2, '0');
+    final s = (secs % 60).toString().padLeft(2, '0');
+    return '$m:$s';
+  }
+
+  String _fmtRecSize(int bytes) {
+    if (bytes <= 0) return '0 KB';
+    if (bytes < 1024 * 1024) return '${(bytes / 1024).toStringAsFixed(0)} KB';
+    return '${(bytes / (1024 * 1024)).toStringAsFixed(1)} MB';
+  }
+
+  String _fmtRecDate(String iso) {
+    final dt = DateTime.tryParse(iso);
+    if (dt == null) return iso;
+    final l = dt.toLocal();
+    return '${l.day.toString().padLeft(2, '0')}/${l.month.toString().padLeft(2, '0')}/${l.year} '
+        '${l.hour.toString().padLeft(2, '0')}:${l.minute.toString().padLeft(2, '0')}';
+  }
+
+  Future<void> _confirmDeleteRecording(SavedRecordingItem rec) async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Xóa tệp ghi âm?'),
+        content: Text(
+          'Xóa vĩnh viễn tệp ghi âm "${rec.title}" khỏi bộ nhớ máy? Hành động này không thể hoàn tác.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Hủy'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: const Color(0xFFDC2626)),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Xóa tệp'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) {
+      await widget.service.deleteSavedRecording(rec.id);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Đã xóa tệp ghi âm khỏi máy.')),
+        );
+      }
+    }
+  }
+
   Future<void> _openGeminiSettingsDialog() async {
     final keyCtrl = TextEditingController(text: widget.service.geminiApiKey);
-    String selectedModel = widget.service.geminiModel;
-    final modelChoices = <String>[
-      ...kGeminiModelChoices,
-      if (!kGeminiModelChoices.contains(selectedModel)) selectedModel,
-    ];
+    String selectedModel = normalizeGeminiModel(widget.service.geminiModel);
+    List<GeminiModelInfo> models = List<GeminiModelInfo>.from(widget.service.cachedGeminiModels);
+    if (!models.any((m) => m.id == selectedModel)) {
+      models.insert(
+        0,
+        GeminiModelInfo(
+          id: selectedModel,
+          tier: 'Tùy chỉnh',
+          badge: 'Đang dùng',
+          note: 'Mô hình hiện đang được chọn.',
+          isFreeFriendly: true,
+        ),
+      );
+    }
     bool obscure = true;
+    bool fetching = false;
+    bool autoStarted = false;
+    String? fetchNote;
 
-    await showDialog<void>(
+    await showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setDlg) => AlertDialog(
-          title: const Text('Cấu hình Gemini AI'),
-          content: SingleChildScrollView(
+        builder: (ctx, setDlg) {
+          if (!autoStarted && keyCtrl.text.trim().isNotEmpty) {
+            autoStarted = true;
+            Future.microtask(() async {
+              if (!ctx.mounted) return;
+              setDlg(() {
+                fetching = true;
+                fetchNote = 'Đang tự động cập nhật danh sách model từ Google...';
+              });
+              try {
+                final live = await widget.service.refreshGeminiModels(force: true, overrideKey: keyCtrl.text.trim());
+                if (!ctx.mounted) return;
+                setDlg(() {
+                  models = List<GeminiModelInfo>.from(live);
+                  if (!models.any((m) => m.id == selectedModel) && models.isNotEmpty) {
+                    selectedModel = models.first.id;
+                  }
+                  fetchNote = 'Đã tự động cập nhật ${models.length} model đang hoạt động từ Google.';
+                });
+              } catch (_) {
+                if (!ctx.mounted) return;
+                setDlg(() => fetchNote = null);
+              } finally {
+                if (ctx.mounted) setDlg(() => fetching = false);
+              }
+            });
+          }
+          return Padding(
+          padding: EdgeInsets.only(
+            left: 16,
+            right: 16,
+            top: 14,
+            bottom: MediaQuery.of(ctx).viewInsets.bottom + 16,
+          ),
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.of(ctx).size.height * 0.90,
+            ),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                Row(
+                  children: [
+                    const Icon(Icons.auto_awesome, color: Color(0xFF2563EB)),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Cấu hình Gemini AI',
+                        style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close),
+                      onPressed: () => Navigator.pop(ctx),
+                    ),
+                  ],
+                ),
                 const Text(
-                  'Dùng để chuyển ghi âm cuộc họp trong mục Nhật ký thành Biên bản hoặc Tóm tắt nhanh.',
+                  'Chọn mô hình Gemini đang hoạt động để chuyển ghi âm trong Nhật ký thành Biên bản hoặc Tóm tắt.',
                   style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
                 TextField(
                   controller: keyCtrl,
                   obscureText: obscure,
                   decoration: InputDecoration(
                     labelText: 'Gemini API Key',
                     hintText: 'AIza...',
+                    isDense: true,
                     border: const OutlineInputBorder(),
                     suffixIcon: IconButton(
                       icon: Icon(obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
@@ -95,41 +215,165 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  value: selectedModel,
-                  decoration: const InputDecoration(
-                    labelText: 'Mô hình Gemini',
-                    border: OutlineInputBorder(),
+                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        onPressed: fetching
+                            ? null
+                            : () async {
+                                final k = keyCtrl.text.trim();
+                                if (k.isEmpty) {
+                                  setDlg(() => fetchNote = 'Vui lòng dán Gemini API Key trước khi tải danh sách.');
+                                  return;
+                                }
+                                setDlg(() {
+                                  fetching = true;
+                                  fetchNote = 'Đang tải danh sách model từ Google...';
+                                });
+                                try {
+                                  final live = await widget.service.refreshGeminiModels(force: true, overrideKey: k);
+                                  if (!ctx.mounted) return;
+                                  setDlg(() {
+                                    models = live;
+                                    if (!models.any((m) => m.id == selectedModel) && models.isNotEmpty) {
+                                      selectedModel = models.first.id;
+                                    }
+                                    fetchNote = 'Đã tải ${models.length} model đang hoạt động từ API Key.';
+                                  });
+                                } catch (e) {
+                                  if (!ctx.mounted) return;
+                                  setDlg(() => fetchNote = e.toString().replaceFirst('Exception: ', ''));
+                                } finally {
+                                  if (ctx.mounted) setDlg(() => fetching = false);
+                                }
+                              },
+                        icon: fetching
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child: CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.cloud_download_outlined, size: 18),
+                        label: const Text('Tải danh sách model từ API Key'),
+                      ),
+                    ),
+                  ],
+                ),
+                if (fetchNote != null) ...[
+                  const SizedBox(height: 6),
+                  Text(
+                    fetchNote!,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: fetchNote!.startsWith('Đã tải') ? const Color(0xFF15803D) : const Color(0xFFB91C1C),
+                    ),
                   ),
-                  items: modelChoices.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(),
-                  onChanged: (v) => setDlg(() => selectedModel = v ?? kDefaultGeminiModel),
+                ],
+                const SizedBox(height: 8),
+                const Text(
+                  'Chọn mô hình (bấm vào dòng để chọn):',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+                const SizedBox(height: 6),
+                Flexible(
+                  child: ListView.separated(
+                    shrinkWrap: true,
+                    itemCount: models.length,
+                    separatorBuilder: (_, __) => const SizedBox(height: 6),
+                    itemBuilder: (_, idx) {
+                      final m = models[idx];
+                      final isSel = m.id == selectedModel;
+                      final tierColor = m.isFreeFriendly ? const Color(0xFF15803D) : const Color(0xFFB45309);
+                      final badgeBg = m.badge.contains('★')
+                          ? const Color(0xFFDBEAFE)
+                          : (m.isFreeFriendly ? const Color(0xFFDCFCE7) : const Color(0xFFFEF3C7));
+                      final badgeFg = m.badge.contains('★')
+                          ? const Color(0xFF1D4ED8)
+                          : (m.isFreeFriendly ? const Color(0xFF15803D) : const Color(0xFFB45309));
+                      return InkWell(
+                        borderRadius: BorderRadius.circular(12),
+                        onTap: () => setDlg(() => selectedModel = m.id),
+                        child: Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: isSel ? const Color(0xFFEFF6FF) : Theme.of(ctx).cardColor,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: isSel ? const Color(0xFF2563EB) : const Color(0xFFE2E8F0),
+                              width: isSel ? 2 : 1,
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(
+                                    isSel ? Icons.radio_button_checked : Icons.radio_button_off,
+                                    size: 18,
+                                    color: isSel ? const Color(0xFF2563EB) : const Color(0xFF94A3B8),
+                                  ),
+                                  const SizedBox(width: 6),
+                                  Expanded(
+                                    child: Text(
+                                      m.id,
+                                      style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
+                                    ),
+                                  ),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: badgeBg,
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      m.badge,
+                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: badgeFg),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                m.tier,
+                                style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: tierColor),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                m.note,
+                                style: const TextStyle(fontSize: 12, color: Color(0xFF475569)),
+                              ),
+                            ],
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: () async {
+                    await widget.service.saveGeminiSettings(
+                      apiKey: keyCtrl.text.trim(),
+                      model: selectedModel,
+                    );
+                    if (ctx.mounted) Navigator.pop(ctx);
+                    if (mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Đã lưu cấu hình Gemini AI ($selectedModel).')),
+                      );
+                    }
+                  },
+                  icon: const Icon(Icons.save_outlined),
+                  label: const Text('Lưu cấu hình AI'),
                 ),
               ],
             ),
           ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('Hủy'),
-            ),
-            FilledButton(
-              onPressed: () async {
-                await widget.service.saveGeminiSettings(
-                  apiKey: keyCtrl.text.trim(),
-                  model: selectedModel,
-                );
-                if (ctx.mounted) Navigator.pop(ctx);
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Đã lưu cấu hình Gemini AI.')),
-                  );
-                }
-              },
-              child: const Text('Lưu'),
-            ),
-          ],
-        ),
+        );
+        },
       ),
     );
     keyCtrl.dispose();
@@ -777,7 +1021,7 @@ class _HomeScreenState extends State<HomeScreen> {
             margin: EdgeInsets.zero,
             child: InkWell(
               borderRadius: BorderRadius.circular(14),
-              onTap: _openVoiceJournal,
+              onTap: () => _openVoiceJournal(),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
                 child: Row(
@@ -801,7 +1045,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           ),
                           SizedBox(height: 2),
                           Text(
-                            'Ghi âm cuộc họp, chuyển thành biên bản hoặc tóm tắt & trích việc tự động',
+                            'Tự lưu tệp trên máy phòng mất mạng; bấm phân tích & trích việc bất cứ lúc nào',
                             style: TextStyle(fontSize: 12, color: Color(0xFF475569)),
                           ),
                         ],
@@ -817,36 +1061,167 @@ class _HomeScreenState extends State<HomeScreen> {
         Expanded(
           child: RefreshIndicator(
             onRefresh: () => s.syncAll(),
-            child: filtered.isEmpty
-                ? ListView(
-                    children: const [
-                      SizedBox(height: 80),
-                      Center(child: Text('Chưa có ghi chú nào.')),
-                    ],
-                  )
-                : ListView.builder(
-                    padding: const EdgeInsets.fromLTRB(12, 4, 12, 80),
-                    itemCount: filtered.length,
-                    itemBuilder: (_, idx) {
-                      final n = filtered[idx];
-                      return Card(
-                        margin: const EdgeInsets.only(bottom: 8),
-                        child: ListTile(
-                          leading: Icon(
-                            n.ghim ? Icons.push_pin : Icons.description_outlined,
-                            color: n.ghim ? const Color(0xFFD97706) : const Color(0xFF2563EB),
-                          ),
-                          title: Text(n.tieuDe, style: const TextStyle(fontWeight: FontWeight.bold)),
-                          subtitle: Text(
-                            '${formatDateVn(n.ngayGhi)} • ${n.loai}${n.noiDung.isNotEmpty ? '\n${n.noiDung}' : ''}',
-                            maxLines: 3,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          onTap: () => _openNoteEditor(n),
+            child: ListView(
+              padding: const EdgeInsets.fromLTRB(12, 4, 12, 80),
+              children: [
+                if (s.savedRecordings.isNotEmpty) ...[
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    margin: const EdgeInsets.only(bottom: 10),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFFFBEB),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0xFFFDE68A)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            const Icon(Icons.audio_file_outlined, size: 18, color: Color(0xFFB45309)),
+                            const SizedBox(width: 6),
+                            Expanded(
+                              child: Text(
+                                'Ghi âm đã lưu trên máy (${s.savedRecordings.length} tệp)',
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                  color: Color(0xFF92400E),
+                                ),
+                              ),
+                            ),
+                            if (s.savedRecordings.any((r) => !r.isProcessed))
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFFEF3C7),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  '${s.savedRecordings.where((r) => !r.isProcessed).length} chờ xử lý',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                    color: Color(0xFFB45309),
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
-                      );
-                    },
+                        const SizedBox(height: 2),
+                        const Text(
+                          'Chạm vào từng tệp để mở lại và bấm Phân tích AI khi có mạng.',
+                          style: TextStyle(fontSize: 11, color: Color(0xFF78350F)),
+                        ),
+                        const SizedBox(height: 8),
+                        ...s.savedRecordings.map((rec) {
+                          final statusBg = rec.isProcessed
+                              ? const Color(0xFFDCFCE7)
+                              : const Color(0xFFFFEDD5);
+                          final statusFg = rec.isProcessed
+                              ? const Color(0xFF15803D)
+                              : const Color(0xFFC2410C);
+                          final statusLabel = rec.isProcessed ? 'Đã lập biên bản' : 'Chưa phân tích';
+                          return Card(
+                            margin: const EdgeInsets.only(bottom: 6),
+                            child: InkWell(
+                              borderRadius: BorderRadius.circular(12),
+                              onTap: () => _openVoiceJournal(initialRecording: rec),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      rec.isProcessed ? Icons.check_circle_outline : Icons.mic_none,
+                                      color: statusFg,
+                                      size: 22,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              Expanded(
+                                                child: Text(
+                                                  rec.title,
+                                                  style: const TextStyle(
+                                                    fontWeight: FontWeight.bold,
+                                                    fontSize: 13,
+                                                  ),
+                                                  maxLines: 1,
+                                                  overflow: TextOverflow.ellipsis,
+                                                ),
+                                              ),
+                                              const SizedBox(width: 6),
+                                              Container(
+                                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                decoration: BoxDecoration(
+                                                  color: statusBg,
+                                                  borderRadius: BorderRadius.circular(6),
+                                                ),
+                                                child: Text(
+                                                  statusLabel,
+                                                  style: TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.bold,
+                                                    color: statusFg,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Text(
+                                            '${_fmtRecDate(rec.createdAt)} • ${_fmtRecDuration(rec.durationSeconds)} • ${_fmtRecSize(rec.fileSizeBytes)}',
+                                            style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.delete_outline, size: 19, color: Color(0xFFDC2626)),
+                                      tooltip: 'Xóa tệp ghi âm',
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: () => _confirmDeleteRecording(rec),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
                   ),
+                ],
+                if (filtered.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.only(top: 60),
+                    child: Center(child: Text('Chưa có ghi chú nào.')),
+                  )
+                else
+                  ...filtered.map((n) {
+                    return Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: ListTile(
+                        leading: Icon(
+                          n.ghim ? Icons.push_pin : Icons.description_outlined,
+                          color: n.ghim ? const Color(0xFFD97706) : const Color(0xFF2563EB),
+                        ),
+                        title: Text(n.tieuDe, style: const TextStyle(fontWeight: FontWeight.bold)),
+                        subtitle: Text(
+                          '${formatDateVn(n.ngayGhi)} • ${n.loai}${n.noiDung.isNotEmpty ? '\n${n.noiDung}' : ''}',
+                          maxLines: 3,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        onTap: () => _openNoteEditor(n),
+                      ),
+                    );
+                  }),
+              ],
+            ),
           ),
         ),
       ],
