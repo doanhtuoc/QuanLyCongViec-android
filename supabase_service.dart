@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import 'gemini_audio_service.dart';
 import 'models.dart';
 
 class SupabaseService extends ChangeNotifier {
@@ -13,6 +14,8 @@ class SupabaseService extends ChangeNotifier {
   static const _kUserId = 'qlcv_sb_uid';
   static const _kDemo = 'qlcv_demo_mode';
   static const _kDark = 'qlcv_dark_mode';
+  static const _kGeminiKey = 'qlcv_gemini_key';
+  static const _kGeminiModel = 'qlcv_gemini_model';
 
   String url = '';
   String anonKey = '';
@@ -22,6 +25,8 @@ class SupabaseService extends ChangeNotifier {
   String userId = '';
   bool isDemo = false;
   bool isDark = false;
+  String geminiApiKey = '';
+  String geminiModel = kDefaultGeminiModel;
   bool isLoading = false;
   String? lastSyncTime;
   String? lastError;
@@ -43,6 +48,9 @@ class SupabaseService extends ChangeNotifier {
     userId = prefs.getString(_kUserId) ?? '';
     isDemo = prefs.getBool(_kDemo) ?? false;
     isDark = prefs.getBool(_kDark) ?? false;
+    geminiApiKey = prefs.getString(_kGeminiKey) ?? '';
+    final savedModel = (prefs.getString(_kGeminiModel) ?? '').trim();
+    geminiModel = savedModel.isNotEmpty ? savedModel : kDefaultGeminiModel;
     notifyListeners();
     if (isDemo) {
       _loadDemoData();
@@ -55,6 +63,16 @@ class SupabaseService extends ChangeNotifier {
     isDark = value;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kDark, value);
+    notifyListeners();
+  }
+
+  Future<void> saveGeminiSettings({required String apiKey, required String model}) async {
+    geminiApiKey = apiKey.trim();
+    final cleanModel = model.trim();
+    geminiModel = cleanModel.isNotEmpty ? cleanModel : kDefaultGeminiModel;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_kGeminiKey, geminiApiKey);
+    await prefs.setString(_kGeminiModel, geminiModel);
     notifyListeners();
   }
 

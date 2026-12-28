@@ -1,7 +1,9 @@
 import 'package:flutter/material.dart';
 import '../models.dart';
 import '../supabase_service.dart';
+import '../gemini_audio_service.dart';
 import 'task_detail_screen.dart';
+import 'voice_journal_sheet.dart';
 
 class HomeScreen extends StatefulWidget {
   final SupabaseService service;
@@ -38,6 +40,99 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
     if (mounted) setState(() {});
+  }
+
+  Future<void> _openVoiceJournal() async {
+    final msg = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      isDismissible: false,
+      enableDrag: false,
+      builder: (_) => VoiceJournalSheet(service: widget.service),
+    );
+    if (!mounted) return;
+    setState(() {});
+    if (msg != null && msg.isNotEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+    }
+  }
+
+  Future<void> _openGeminiSettingsDialog() async {
+    final keyCtrl = TextEditingController(text: widget.service.geminiApiKey);
+    String selectedModel = widget.service.geminiModel;
+    final modelChoices = <String>[
+      ...kGeminiModelChoices,
+      if (!kGeminiModelChoices.contains(selectedModel)) selectedModel,
+    ];
+    bool obscure = true;
+
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDlg) => AlertDialog(
+          title: const Text('Cấu hình Gemini AI'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Dùng để chuyển ghi âm cuộc họp trong mục Nhật ký thành Biên bản hoặc Tóm tắt nhanh.',
+                  style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: keyCtrl,
+                  obscureText: obscure,
+                  decoration: InputDecoration(
+                    labelText: 'Gemini API Key',
+                    hintText: 'AIza...',
+                    border: const OutlineInputBorder(),
+                    suffixIcon: IconButton(
+                      icon: Icon(obscure ? Icons.visibility_outlined : Icons.visibility_off_outlined),
+                      onPressed: () => setDlg(() => obscure = !obscure),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  value: selectedModel,
+                  decoration: const InputDecoration(
+                    labelText: 'Mô hình Gemini',
+                    border: OutlineInputBorder(),
+                  ),
+                  items: modelChoices.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(),
+                  onChanged: (v) => setDlg(() => selectedModel = v ?? kDefaultGeminiModel),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Hủy'),
+            ),
+            FilledButton(
+              onPressed: () async {
+                await widget.service.saveGeminiSettings(
+                  apiKey: keyCtrl.text.trim(),
+                  model: selectedModel,
+                );
+                if (ctx.mounted) Navigator.pop(ctx);
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Đã lưu cấu hình Gemini AI.')),
+                  );
+                }
+              },
+              child: const Text('Lưu'),
+            ),
+          ],
+        ),
+      ),
+    );
+    keyCtrl.dispose();
   }
 
   Future<void> _openNoteEditor([DailyNoteItem? existing]) async {
@@ -675,6 +770,50 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
           ),
         ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+          child: Card(
+            color: const Color(0xFFEFF6FF),
+            margin: EdgeInsets.zero,
+            child: InkWell(
+              borderRadius: BorderRadius.circular(14),
+              onTap: _openVoiceJournal,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(9),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFDC2626),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: const Icon(Icons.mic, color: Colors.white, size: 20),
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Ghi âm -> Biên bản / Tóm tắt AI',
+                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 14, color: Color(0xFF1E3A8A)),
+                          ),
+                          SizedBox(height: 2),
+                          Text(
+                            'Ghi âm cuộc họp, chuyển thành biên bản hoặc tóm tắt & trích việc tự động',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF475569)),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const Icon(Icons.chevron_right, color: Color(0xFF1E3A8A)),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
         Expanded(
           child: RefreshIndicator(
             onRefresh: () => s.syncAll(),
@@ -734,6 +873,18 @@ class _HomeScreenState extends State<HomeScreen> {
                 subtitle: Text('Lần cuối: ${s.lastSyncTime ?? 'Chưa đồng bộ'}'),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: () => s.syncAll(),
+              ),
+              const Divider(height: 1),
+              ListTile(
+                leading: const Icon(Icons.auto_awesome, color: Color(0xFF2563EB)),
+                title: const Text('Gemini AI (Ghi âm & Biên bản)'),
+                subtitle: Text(
+                  s.geminiApiKey.isNotEmpty
+                      ? 'Đã cấu hình API Key • Model: ${s.geminiModel}'
+                      : 'Chưa cấu hình API Key • Bấm để thiết lập',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _openGeminiSettingsDialog,
               ),
               const Divider(height: 1),
               SwitchListTile(
