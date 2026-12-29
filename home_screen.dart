@@ -1,7 +1,12 @@
+import 'dart:async';
+import 'package:audioplayers/audioplayers.dart';
 import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
 import '../models.dart';
+import '../notification_service.dart';
 import '../supabase_service.dart';
 import '../gemini_audio_service.dart';
+import 'schedule_screen.dart';
 import 'task_detail_screen.dart';
 import 'voice_journal_sheet.dart';
 
@@ -18,14 +23,503 @@ class _HomeScreenState extends State<HomeScreen> {
   String _reviewBucket = 'all';
   String _taskChip = 'all';
   String _selectedGroup = 'Tất cả';
+  // Bộ lọc thời gian cho Công việc (Ngày / Tháng / Quý / Năm)
+  String _taskTimeMode = 'all';
+  String _taskDayIso = todayIso();
+  int _taskYear = DateTime.now().year;
+  int _taskMonth = DateTime.now().month;
+  int _taskQuarter = ((DateTime.now().month - 1) ~/ 3) + 1;
+
+  // Bộ lọc thời gian & loại cho Nhật ký
+  String _noteTypeFilter = 'Tất cả';
+  String _noteTimeMode = 'all';
+  String _noteDayIso = todayIso();
+  int _noteYear = DateTime.now().year;
+  int _noteMonth = DateTime.now().month;
+  int _noteQuarter = ((DateTime.now().month - 1) ~/ 3) + 1;
+
+  // Trình phát lại âm thanh trực tiếp cho tệp ghi âm đã lưu
+  final AudioPlayer _audioPlayer = AudioPlayer();
+  String? _playingRecId;
+  bool _isPlayingAudio = false;
+  Duration _audioPos = Duration.zero;
+  Duration _audioDur = Duration.zero;
+  StreamSubscription<PlayerState>? _playerStateSub;
+  StreamSubscription<Duration>? _playerPosSub;
+  StreamSubscription<Duration>? _playerDurSub;
+
   final TextEditingController _searchCtrl = TextEditingController();
   final TextEditingController _noteSearchCtrl = TextEditingController();
 
   @override
+  void initState() {
+    super.initState();
+    _playerStateSub = _audioPlayer.onPlayerStateChanged.listen((st) {
+      if (!mounted) return;
+      setState(() {
+        _isPlayingAudio = st == PlayerState.playing;
+        if (st == PlayerState.completed || st == PlayerState.stopped) {
+          _audioPos = Duration.zero;
+        }
+      });
+    });
+    _playerPosSub = _audioPlayer.onPositionChanged.listen((pos) {
+      if (mounted) setState(() => _audioPos = pos);
+    });
+    _playerDurSub = _audioPlayer.onDurationChanged.listen((dur) {
+      if (mounted) setState(() => _audioDur = dur);
+    });
+  }
+
+  @override
   void dispose() {
+    _playerStateSub?.cancel();
+    _playerPosSub?.cancel();
+    _playerDurSub?.cancel();
+    _audioPlayer.dispose();
     _searchCtrl.dispose();
     _noteSearchCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _togglePlayRecording(SavedRecordingItem rec) async {
+    try {
+      if (_playingRecId == rec.id && _isPlayingAudio) {
+        await _audioPlayer.pause();
+        return;
+      }
+      if (_playingRecId == rec.id && !_isPlayingAudio && _audioPos > Duration.zero) {
+        await _audioPlayer.resume();
+        return;
+      }
+      await _audioPlayer.stop();
+      setState(() {
+        _playingRecId = rec.id;
+        _audioPos = Duration.zero;
+        _audioDur = Duration(seconds: rec.durationSeconds);
+      });
+      await _audioPlayer.play(DeviceFileSource(rec.filePath));
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không phát được tệp ghi âm: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _shareRecording(SavedRecordingItem rec) async {
+    try {
+      await Share.shareXFiles(
+        [XFile(rec.filePath)],
+        text: 'Tệp ghi âm: ${rec.title}',
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Không chia sẻ được tệp ghi âm: $e')),
+        );
+      }
+    }
+  }
+
+  Future<void> _openScheduleScreen({bool openVoice = false}) async {
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => ScheduleScreen(
+          service: widget.service,
+          openVoiceOnStart: openVoice,
+        ),
+      ),
+    );
+    if (mounted) setState(() {});
+  }
+
+  String _timeFilterLabel(String mode, String dayIso, int year, int month, int quarter) {
+    switch (mode) {
+      case 'day':
+        return 'Ngày ${formatDateVn(dayIso)}';
+      case 'month':
+        return 'Tháng $month/$year';
+      case 'quarter':
+        return 'Quý $quarter/$year';
+      case 'year':
+        return 'Năm $year';
+      default:
+        return '';
+    }
+  }
+
+  Future<void> _openTaskFilterSheet() async {
+    String chip = _taskChip;
+    String group = _selectedGroup;
+    String mode = _taskTimeMode;
+    String day = _taskDayIso;
+    int year = _taskYear;
+    int month = _taskMonth;
+    int quarter = _taskQuarter;
+    final groups = ['Tất cả', ...widget.service.allGroups];
+    if (!groups.contains(group)) group = 'Tất cả';
+    final curYear = DateTime.now().year;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text('Bộ lọc Công việc', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        setState(() {
+                          _taskChip = 'all';
+                          _selectedGroup = 'Tất cả';
+                          _taskTimeMode = 'all';
+                        });
+                        Navigator.pop(ctx);
+                      },
+                      child: const Text('Đặt lại'),
+                    ),
+                  ],
+                ),
+                const Text('Trạng thái / Tiến độ:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: const [
+                    ('all', 'Tất cả'),
+                    ('overdue', 'Quá hạn'),
+                    ('today', 'Hôm nay'),
+                    ('next_3', '3 ngày tới'),
+                    ('active', 'Chưa xong'),
+                    ('done', 'Hoàn thành'),
+                  ]
+                      .map((e) => ChoiceChip(
+                            label: Text(e.$2, style: const TextStyle(fontSize: 12)),
+                            selected: chip == e.$1,
+                            onSelected: (_) => setModal(() => chip = e.$1),
+                          ))
+                      .toList(),
+                ),
+                const SizedBox(height: 10),
+                DropdownButtonFormField<String>(
+                  value: group,
+                  decoration: const InputDecoration(labelText: 'Nhóm công việc', border: OutlineInputBorder(), isDense: true),
+                  items: groups.map((g) => DropdownMenuItem(value: g, child: Text(g))).toList(),
+                  onChanged: (v) => setModal(() => group = v ?? 'Tất cả'),
+                ),
+                const SizedBox(height: 10),
+                const Text('Lọc theo thời gian (Ngày / Tháng / Quý / Năm):', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  children: const [
+                    ('all', 'Tất cả'),
+                    ('day', 'Ngày'),
+                    ('month', 'Tháng'),
+                    ('quarter', 'Quý'),
+                    ('year', 'Năm'),
+                  ]
+                      .map((e) => ChoiceChip(
+                            label: Text(e.$2, style: const TextStyle(fontSize: 12)),
+                            selected: mode == e.$1,
+                            onSelected: (_) => setModal(() => mode = e.$1),
+                          ))
+                      .toList(),
+                ),
+                if (mode == 'day') ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.event, size: 18),
+                    label: Text('Chọn ngày: ${formatDateVn(day)}'),
+                    onPressed: () async {
+                      final picked = await showDatePicker(
+                        context: ctx,
+                        initialDate: DateTime.tryParse(day) ?? DateTime.now(),
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2035),
+                      );
+                      if (picked != null) {
+                        setModal(() {
+                          day =
+                              '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+                        });
+                      }
+                    },
+                  ),
+                ] else if (mode == 'month') ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          value: month,
+                          decoration: const InputDecoration(labelText: 'Tháng', border: OutlineInputBorder(), isDense: true),
+                          items: List.generate(12, (i) => DropdownMenuItem(value: i + 1, child: Text('Tháng ${i + 1}'))),
+                          onChanged: (v) => setModal(() => month = v ?? month),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          value: year,
+                          decoration: const InputDecoration(labelText: 'Năm', border: OutlineInputBorder(), isDense: true),
+                          items: List.generate(6, (i) => curYear - 2 + i)
+                              .map((y) => DropdownMenuItem(value: y, child: Text('$y')))
+                              .toList(),
+                          onChanged: (v) => setModal(() => year = v ?? year),
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else if (mode == 'quarter') ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          value: quarter,
+                          decoration: const InputDecoration(labelText: 'Quý', border: OutlineInputBorder(), isDense: true),
+                          items: const [1, 2, 3, 4]
+                              .map((q) => DropdownMenuItem(value: q, child: Text('Quý $q (Q$q)')))
+                              .toList(),
+                          onChanged: (v) => setModal(() => quarter = v ?? quarter),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          value: year,
+                          decoration: const InputDecoration(labelText: 'Năm', border: OutlineInputBorder(), isDense: true),
+                          items: List.generate(6, (i) => curYear - 2 + i)
+                              .map((y) => DropdownMenuItem(value: y, child: Text('$y')))
+                              .toList(),
+                          onChanged: (v) => setModal(() => year = v ?? year),
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else if (mode == 'year') ...[
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<int>(
+                    value: year,
+                    decoration: const InputDecoration(labelText: 'Chọn năm', border: OutlineInputBorder(), isDense: true),
+                    items: List.generate(6, (i) => curYear - 2 + i)
+                        .map((y) => DropdownMenuItem(value: y, child: Text('$y')))
+                        .toList(),
+                    onChanged: (v) => setModal(() => year = v ?? year),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                FilledButton(
+                  onPressed: () {
+                    setState(() {
+                      _taskChip = chip;
+                      _selectedGroup = group;
+                      _taskTimeMode = mode;
+                      _taskDayIso = day;
+                      _taskYear = year;
+                      _taskMonth = month;
+                      _taskQuarter = quarter;
+                    });
+                    Navigator.pop(ctx);
+                  },
+                  child: const Text('Áp dụng bộ lọc'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openNoteFilterSheet() async {
+    String nType = _noteTypeFilter;
+    String mode = _noteTimeMode;
+    String day = _noteDayIso;
+    int year = _noteYear;
+    int month = _noteMonth;
+    int quarter = _noteQuarter;
+    final curYear = DateTime.now().year;
+
+    await showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) => Padding(
+          padding: const EdgeInsets.fromLTRB(16, 14, 16, 20),
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text('Bộ lọc Sổ Nhật ký', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+                    ),
+                    TextButton(
+                      onPressed: () {
+                        setState(() {
+                          _noteTypeFilter = 'Tất cả';
+                          _noteTimeMode = 'all';
+                        });
+                        Navigator.pop(ctx);
+                      },
+                      child: const Text('Đặt lại'),
+                    ),
+                  ],
+                ),
+                const Text('Loại ghi chú:', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  children: ['Tất cả', ...kNoteTypes]
+                      .map((t) => ChoiceChip(
+                            label: Text(t, style: const TextStyle(fontSize: 12)),
+                            selected: nType == t,
+                            onSelected: (_) => setModal(() => nType = t),
+                          ))
+                      .toList(),
+                ),
+                const SizedBox(height: 10),
+                const Text('Lọc theo thời gian (Ngày / Tháng / Quý / Năm):', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  children: const [
+                    ('all', 'Tất cả'),
+                    ('day', 'Ngày'),
+                    ('month', 'Tháng'),
+                    ('quarter', 'Quý'),
+                    ('year', 'Năm'),
+                  ]
+                      .map((e) => ChoiceChip(
+                            label: Text(e.$2, style: const TextStyle(fontSize: 12)),
+                            selected: mode == e.$1,
+                            onSelected: (_) => setModal(() => mode = e.$1),
+                          ))
+                      .toList(),
+                ),
+                if (mode == 'day') ...[
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.event, size: 18),
+                    label: Text('Chọn ngày: ${formatDateVn(day)}'),
+                    onPressed: () async {
+                      final picked = await showDatePicker(
+                        context: ctx,
+                        initialDate: DateTime.tryParse(day) ?? DateTime.now(),
+                        firstDate: DateTime(2020),
+                        lastDate: DateTime(2035),
+                      );
+                      if (picked != null) {
+                        setModal(() {
+                          day =
+                              '${picked.year.toString().padLeft(4, '0')}-${picked.month.toString().padLeft(2, '0')}-${picked.day.toString().padLeft(2, '0')}';
+                        });
+                      }
+                    },
+                  ),
+                ] else if (mode == 'month') ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          value: month,
+                          decoration: const InputDecoration(labelText: 'Tháng', border: OutlineInputBorder(), isDense: true),
+                          items: List.generate(12, (i) => DropdownMenuItem(value: i + 1, child: Text('Tháng ${i + 1}'))),
+                          onChanged: (v) => setModal(() => month = v ?? month),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          value: year,
+                          decoration: const InputDecoration(labelText: 'Năm', border: OutlineInputBorder(), isDense: true),
+                          items: List.generate(6, (i) => curYear - 2 + i)
+                              .map((y) => DropdownMenuItem(value: y, child: Text('$y')))
+                              .toList(),
+                          onChanged: (v) => setModal(() => year = v ?? year),
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else if (mode == 'quarter') ...[
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          value: quarter,
+                          decoration: const InputDecoration(labelText: 'Quý', border: OutlineInputBorder(), isDense: true),
+                          items: const [1, 2, 3, 4]
+                              .map((q) => DropdownMenuItem(value: q, child: Text('Quý $q (Q$q)')))
+                              .toList(),
+                          onChanged: (v) => setModal(() => quarter = v ?? quarter),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: DropdownButtonFormField<int>(
+                          value: year,
+                          decoration: const InputDecoration(labelText: 'Năm', border: OutlineInputBorder(), isDense: true),
+                          items: List.generate(6, (i) => curYear - 2 + i)
+                              .map((y) => DropdownMenuItem(value: y, child: Text('$y')))
+                              .toList(),
+                          onChanged: (v) => setModal(() => year = v ?? year),
+                        ),
+                      ),
+                    ],
+                  ),
+                ] else if (mode == 'year') ...[
+                  const SizedBox(height: 8),
+                  DropdownButtonFormField<int>(
+                    value: year,
+                    decoration: const InputDecoration(labelText: 'Chọn năm', border: OutlineInputBorder(), isDense: true),
+                    items: List.generate(6, (i) => curYear - 2 + i)
+                        .map((y) => DropdownMenuItem(value: y, child: Text('$y')))
+                        .toList(),
+                    onChanged: (v) => setModal(() => year = v ?? year),
+                  ),
+                ],
+                const SizedBox(height: 14),
+                FilledButton(
+                  onPressed: () {
+                    setState(() {
+                      _noteTypeFilter = nType;
+                      _noteTimeMode = mode;
+                      _noteDayIso = day;
+                      _noteYear = year;
+                      _noteMonth = month;
+                      _noteQuarter = quarter;
+                    });
+                    Navigator.pop(ctx);
+                  },
+                  child: const Text('Áp dụng bộ lọc'),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   Future<void> _openTask(TaskItem? task, {String? initialSubtaskId}) async {
@@ -510,6 +1004,11 @@ class _HomeScreenState extends State<HomeScreen> {
       appBar: AppBar(
         title: Text(titles[_tabIndex]),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.calendar_month_outlined),
+            tooltip: 'Lịch công tác & họp',
+            onPressed: () => _openScheduleScreen(),
+          ),
           if (s.isLoading)
             const Padding(
               padding: EdgeInsets.symmetric(horizontal: 14),
@@ -647,7 +1146,91 @@ class _HomeScreenState extends State<HomeScreen> {
               ],
             ),
           ),
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
+          Builder(
+            builder: (_) {
+              final upSched = widget.service.upcomingSchedules(days: 3);
+              return Card(
+                margin: EdgeInsets.zero,
+                color: const Color(0xFFF0F9FF),
+                child: Padding(
+                  padding: const EdgeInsets.all(11),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(Icons.calendar_month, size: 18, color: Color(0xFF0369A1)),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              'Lịch công tác & họp (${upSched.length} mục tới)',
+                              style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 13, color: Color(0xFF0C4A6E)),
+                            ),
+                          ),
+                          TextButton.icon(
+                            style: TextButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 6)),
+                            onPressed: () => _openScheduleScreen(openVoice: true),
+                            icon: const Icon(Icons.mic, size: 15, color: Color(0xFFDC2626)),
+                            label: const Text('Nói lịch', style: TextStyle(fontSize: 12)),
+                          ),
+                          TextButton(
+                            style: TextButton.styleFrom(visualDensity: VisualDensity.compact, padding: const EdgeInsets.symmetric(horizontal: 6)),
+                            onPressed: () => _openScheduleScreen(),
+                            child: const Text('Xem tất cả', style: TextStyle(fontSize: 12)),
+                          ),
+                        ],
+                      ),
+                      if (upSched.isEmpty)
+                        const Padding(
+                          padding: EdgeInsets.only(top: 2),
+                          child: Text(
+                            'Chưa có lịch họp trong 3 ngày tới. Bấm "Nói lịch" hoặc "Xem tất cả" để thêm.',
+                            style: TextStyle(fontSize: 12, color: Color(0xFF475569)),
+                          ),
+                        )
+                      else
+                        ...upSched.take(3).map((sc) => InkWell(
+                              onTap: () => _openScheduleScreen(),
+                              child: Padding(
+                                padding: const EdgeInsets.only(top: 6),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                      decoration: BoxDecoration(
+                                        color: sc.ngay == todayIso() ? const Color(0xFFFEE2E2) : const Color(0xFFE0F2FE),
+                                        borderRadius: BorderRadius.circular(6),
+                                      ),
+                                      child: Text(
+                                        '${sc.ngay == todayIso() ? 'Hôm nay' : formatDateVn(sc.ngay).substring(0, 5)} ${sc.gioBatDau}',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.bold,
+                                          color: sc.ngay == todayIso() ? const Color(0xFFB91C1C) : const Color(0xFF0369A1),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        '${sc.tieuDe}${sc.diaDiem.isNotEmpty ? ' • ${sc.diaDiem}' : ''}',
+                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            )),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 10),
           Row(
             children: [
               _kpiCard('QUÁ HẠN', over.length, const Color(0xFFDC2626), 'overdue'),
@@ -786,6 +1369,19 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final filtered = s.tasks.where((t) {
       if (_selectedGroup != 'Tất cả' && t.nhomCongViec != _selectedGroup) return false;
+      if (_taskTimeMode != 'all') {
+        final refDate = t.hanHoanThanh.trim().isNotEmpty ? t.hanHoanThanh : t.ngayBatDau;
+        if (!matchesTimeFilter(
+          refDate,
+          mode: _taskTimeMode,
+          dayIso: _taskDayIso,
+          year: _taskYear,
+          month: _taskMonth,
+          quarter: _taskQuarter,
+        )) {
+          return false;
+        }
+      }
       final subs = s.subtasksFor(t.id);
       if (_taskChip == 'overdue') {
         final td = daysUntilDeadline(t.hanHoanThanh);
@@ -851,48 +1447,77 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ),
               const SizedBox(width: 8),
-              PopupMenuButton<String>(
-                initialValue: _selectedGroup,
-                tooltip: 'Lọc theo nhóm',
-                onSelected: (v) => setState(() => _selectedGroup = v),
-                itemBuilder: (_) => groups.map((g) => PopupMenuItem(value: g, child: Text(g))).toList(),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-                  decoration: BoxDecoration(
-                    border: Border.all(color: const Color(0xFFCBD5E1)),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: const Icon(Icons.folder_outlined, size: 22),
-                ),
+              Builder(
+                builder: (_) {
+                  final activeCount = (_taskChip != 'all' ? 1 : 0) +
+                      (_selectedGroup != 'Tất cả' ? 1 : 0) +
+                      (_taskTimeMode != 'all' ? 1 : 0);
+                  return OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                      side: BorderSide(
+                        color: activeCount > 0 ? const Color(0xFF2563EB) : const Color(0xFFCBD5E1),
+                      ),
+                    ),
+                    onPressed: _openTaskFilterSheet,
+                    icon: Icon(
+                      Icons.tune,
+                      size: 18,
+                      color: activeCount > 0 ? const Color(0xFF2563EB) : null,
+                    ),
+                    label: Text(activeCount > 0 ? 'Lọc ($activeCount)' : 'Lọc'),
+                  );
+                },
               ),
             ],
           ),
         ),
-        SizedBox(
-          height: 42,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            children: [
-              for (final entry in const [
-                ('all', 'Tất cả'),
-                ('overdue', 'Quá hạn'),
-                ('today', 'Hôm nay'),
-                ('next_3', '3 ngày tới'),
-                ('active', 'Chưa xong'),
-                ('done', 'Hoàn thành'),
-              ])
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: ChoiceChip(
-                    label: Text(entry.$2),
-                    selected: _taskChip == entry.$1,
-                    onSelected: (_) => setState(() => _taskChip = entry.$1),
+        if (_taskChip != 'all' || _selectedGroup != 'Tất cả' || _taskTimeMode != 'all')
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      if (_taskChip != 'all')
+                        InputChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(
+                            const {
+                              'overdue': 'Quá hạn',
+                              'today': 'Hôm nay',
+                              'next_3': '3 ngày tới',
+                              'active': 'Chưa xong',
+                              'done': 'Hoàn thành',
+                            }[_taskChip] ?? _taskChip,
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          onDeleted: () => setState(() => _taskChip = 'all'),
+                        ),
+                      if (_selectedGroup != 'Tất cả')
+                        InputChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(_selectedGroup, style: const TextStyle(fontSize: 11)),
+                          onDeleted: () => setState(() => _selectedGroup = 'Tất cả'),
+                        ),
+                      if (_taskTimeMode != 'all')
+                        InputChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(
+                            _timeFilterLabel(_taskTimeMode, _taskDayIso, _taskYear, _taskMonth, _taskQuarter),
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                          onDeleted: () => setState(() => _taskTimeMode = 'all'),
+                        ),
+                    ],
                   ),
                 ),
-            ],
+              ],
+            ),
           ),
-        ),
         Expanded(
           child: RefreshIndicator(
             onRefresh: () => s.syncAll(),
@@ -995,25 +1620,87 @@ class _HomeScreenState extends State<HomeScreen> {
     final s = widget.service;
     final kw = removeDiacritics(_noteSearchCtrl.text.trim());
     final filtered = s.notes.where((n) {
+      if (_noteTypeFilter != 'Tất cả' && n.loai != _noteTypeFilter) return false;
+      if (_noteTimeMode != 'all' &&
+          !matchesTimeFilter(
+            n.ngayGhi,
+            mode: _noteTimeMode,
+            dayIso: _noteDayIso,
+            year: _noteYear,
+            month: _noteMonth,
+            quarter: _noteQuarter,
+          )) {
+        return false;
+      }
       if (kw.isEmpty) return true;
       return removeDiacritics('${n.tieuDe} ${n.noiDung} ${n.loai}').contains(kw);
     }).toList();
+    final noteFilterCount = (_noteTypeFilter != 'Tất cả' ? 1 : 0) + (_noteTimeMode != 'all' ? 1 : 0);
 
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
-          child: TextField(
-            controller: _noteSearchCtrl,
-            onChanged: (_) => setState(() {}),
-            decoration: InputDecoration(
-              hintText: 'Tìm trong sổ ghi chú & nhật ký...',
-              prefixIcon: const Icon(Icons.search),
-              isDense: true,
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-            ),
+          child: Row(
+            children: [
+              Expanded(
+                child: TextField(
+                  controller: _noteSearchCtrl,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    hintText: 'Tìm trong sổ ghi chú & nhật ký...',
+                    prefixIcon: const Icon(Icons.search),
+                    isDense: true,
+                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+                  side: BorderSide(
+                    color: noteFilterCount > 0 ? const Color(0xFF2563EB) : const Color(0xFFCBD5E1),
+                  ),
+                ),
+                onPressed: _openNoteFilterSheet,
+                icon: Icon(
+                  Icons.tune,
+                  size: 18,
+                  color: noteFilterCount > 0 ? const Color(0xFF2563EB) : null,
+                ),
+                label: Text(noteFilterCount > 0 ? 'Lọc ($noteFilterCount)' : 'Lọc'),
+              ),
+            ],
           ),
         ),
+        if (noteFilterCount > 0)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Wrap(
+                spacing: 6,
+                children: [
+                  if (_noteTypeFilter != 'Tất cả')
+                    InputChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(_noteTypeFilter, style: const TextStyle(fontSize: 11)),
+                      onDeleted: () => setState(() => _noteTypeFilter = 'Tất cả'),
+                    ),
+                  if (_noteTimeMode != 'all')
+                    InputChip(
+                      visualDensity: VisualDensity.compact,
+                      label: Text(
+                        _timeFilterLabel(_noteTimeMode, _noteDayIso, _noteYear, _noteMonth, _noteQuarter),
+                        style: const TextStyle(fontSize: 11),
+                      ),
+                      onDeleted: () => setState(() => _noteTimeMode = 'all'),
+                    ),
+                ],
+              ),
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
           child: Card(
@@ -1131,12 +1818,20 @@ class _HomeScreenState extends State<HomeScreen> {
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                                 child: Row(
                                   children: [
-                                    Icon(
-                                      rec.isProcessed ? Icons.check_circle_outline : Icons.mic_none,
-                                      color: statusFg,
-                                      size: 22,
+                                    IconButton(
+                                      icon: Icon(
+                                        (_playingRecId == rec.id && _isPlayingAudio)
+                                            ? Icons.pause_circle_filled
+                                            : Icons.play_circle_fill,
+                                        color: const Color(0xFF2563EB),
+                                        size: 28,
+                                      ),
+                                      tooltip: 'Nghe lại tệp ghi âm',
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                                      onPressed: () => _togglePlayRecording(rec),
                                     ),
-                                    const SizedBox(width: 8),
+                                    const SizedBox(width: 6),
                                     Expanded(
                                       child: Column(
                                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1177,8 +1872,21 @@ class _HomeScreenState extends State<HomeScreen> {
                                             '${_fmtRecDate(rec.createdAt)} • ${_fmtRecDuration(rec.durationSeconds)} • ${_fmtRecSize(rec.fileSizeBytes)}',
                                             style: const TextStyle(fontSize: 11, color: Color(0xFF64748B)),
                                           ),
+                                          if (_playingRecId == rec.id && _audioDur.inSeconds > 0) ...[
+                                            const SizedBox(height: 4),
+                                            LinearProgressIndicator(
+                                              value: (_audioPos.inMilliseconds / _audioDur.inMilliseconds).clamp(0.0, 1.0),
+                                              minHeight: 4,
+                                            ),
+                                          ],
                                         ],
                                       ),
+                                    ),
+                                    IconButton(
+                                      icon: const Icon(Icons.share_outlined, size: 19, color: Color(0xFF0369A1)),
+                                      tooltip: 'Chia sẻ / Xuất tệp .m4a',
+                                      visualDensity: VisualDensity.compact,
+                                      onPressed: () => _shareRecording(rec),
                                     ),
                                     IconButton(
                                       icon: const Icon(Icons.delete_outline, size: 19, color: Color(0xFFDC2626)),
@@ -1260,6 +1968,20 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 trailing: const Icon(Icons.chevron_right),
                 onTap: _openGeminiSettingsDialog,
+              ),
+              const Divider(height: 1),
+              SwitchListTile(
+                secondary: const Icon(Icons.notifications_active_outlined, color: Color(0xFFD97706)),
+                title: const Text('Nhắc lịch họp & hạn công việc'),
+                subtitle: const Text('Đổ chuông thông báo nền trước giờ họp & trước 1 giờ đến hạn việc'),
+                value: s.notificationsEnabled,
+                onChanged: (v) => s.toggleNotifications(v),
+              ),
+              ListTile(
+                leading: const Icon(Icons.notification_add_outlined),
+                title: const Text('Gửi thông báo thử ngay'),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => NotificationService.instance.showTestNotification(),
               ),
               const Divider(height: 1),
               SwitchListTile(

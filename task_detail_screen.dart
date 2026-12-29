@@ -597,13 +597,45 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                       ),
                       const SizedBox(width: 10),
                       SizedBox(
-                        width: 110,
+                        width: 126,
                         child: TextField(
                           controller: _gioCtrl,
-                          decoration: const InputDecoration(
+                          readOnly: true,
+                          onTap: () async {
+                            TimeOfDay init = const TimeOfDay(hour: 16, minute: 30);
+                            final parts = _gioCtrl.text.trim().split(':');
+                            if (parts.length == 2) {
+                              final h = int.tryParse(parts[0]);
+                              final m = int.tryParse(parts[1]);
+                              if (h != null && m != null && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+                                init = TimeOfDay(hour: h, minute: m);
+                              }
+                            }
+                            final picked = await showTimePicker(
+                              context: context,
+                              initialTime: init,
+                              builder: (ctx, child) => MediaQuery(
+                                data: MediaQuery.of(ctx).copyWith(alwaysUse24HourFormat: true),
+                                child: child!,
+                              ),
+                            );
+                            if (picked != null && mounted) {
+                              setState(() {
+                                _gioCtrl.text =
+                                    '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
+                              });
+                            }
+                          },
+                          decoration: InputDecoration(
                             labelText: 'Giờ hạn',
-                            hintText: '16:30',
-                            border: OutlineInputBorder(),
+                            hintText: 'Chọn giờ',
+                            border: const OutlineInputBorder(),
+                            suffixIcon: _gioCtrl.text.isNotEmpty
+                                ? IconButton(
+                                    icon: const Icon(Icons.clear, size: 16),
+                                    onPressed: () => setState(() => _gioCtrl.clear()),
+                                  )
+                                : const Icon(Icons.access_time, size: 18),
                           ),
                         ),
                       ),

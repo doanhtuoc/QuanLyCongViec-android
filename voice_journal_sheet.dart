@@ -10,11 +10,13 @@ import '../supabase_service.dart';
 class VoiceJournalSheet extends StatefulWidget {
   final SupabaseService service;
   final SavedRecordingItem? initialRecording;
+  final String? initialTopic;
 
   const VoiceJournalSheet({
     super.key,
     required this.service,
     this.initialRecording,
+    this.initialTopic,
   });
 
   @override
@@ -34,6 +36,7 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
   bool _isSaving = false;
   bool _createExtractedTasks = true;
   bool _deleteAudioAfterSave = false;
+  bool _roomFarFieldMode = true; // true = Phòng họp (Thu xa, AGC), false = Ghi gần (Lọc ồn)
 
   String _mode = 'minutes'; // 'minutes' | 'summary'
   String _noteType = 'Ghi chú họp';
@@ -59,6 +62,8 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
       _elapsedSeconds = rec.durationSeconds;
       _fileSizeBytes = rec.fileSizeBytes;
       _topicCtrl.text = rec.title;
+    } else if (widget.initialTopic != null && widget.initialTopic!.trim().isNotEmpty) {
+      _topicCtrl.text = widget.initialTopic!.trim();
     }
   }
 
@@ -108,11 +113,19 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
       }
       final outPath = '${recDir.path}/qlcv_rec_${DateTime.now().millisecondsSinceEpoch}.m4a';
       await _recorder.start(
-        const RecordConfig(
+        RecordConfig(
           encoder: AudioEncoder.aacLc,
-          bitRate: 48000,
-          sampleRate: 16000,
+          bitRate: _roomFarFieldMode ? 128000 : 96000,
+          sampleRate: 44100,
           numChannels: 1,
+          autoGain: true,
+          echoCancel: !_roomFarFieldMode,
+          noiseSuppress: !_roomFarFieldMode,
+          androidConfig: AndroidRecordConfig(
+            audioSource: _roomFarFieldMode
+                ? AndroidAudioSource.camcorder
+                : AndroidAudioSource.voiceRecognition,
+          ),
         ),
         path: outPath,
       );
@@ -123,7 +136,7 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
         double level = 0.1;
         try {
           final amp = await _recorder.getAmplitude();
-          level = ((amp.current + 50) / 50).clamp(0.05, 1.0);
+          level = ((amp.current + 60) / 60).clamp(0.05, 1.0);
         } catch (_) {}
         if (mounted) {
           setState(() {
@@ -420,10 +433,14 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
                     const SizedBox(height: 4),
                     Text(
                       _isRecording
-                          ? (_isPaused ? 'Đang tạm dừng ghi âm...' : 'Đang ghi âm trực tiếp (AAC 16kHz)...')
+                          ? (_isPaused
+                              ? 'Đang tạm dừng ghi âm...'
+                              : (_roomFarFieldMode
+                                  ? 'Đang thu xa phòng họp (44.1kHz • Tự khuếch đại)...'
+                                  : 'Đang ghi gần lọc ồn (44.1kHz • AGC)...'))
                           : (_recordedPath != null
                               ? 'Đã lưu tệp trên máy • Dung lượng: ${_fmtSize(_fileSizeBytes)}'
-                              : 'Bấm nút bên dưới để bắt đầu ghi âm (tự lưu ngay cả khi mất mạng)'),
+                              : 'Chế độ Phòng họp tự kích hoạt micro thu xa & khuếch đại giọng nói nhỏ'),
                       textAlign: TextAlign.center,
                       style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
                     ),
@@ -436,6 +453,36 @@ class _VoiceJournalSheetState extends State<VoiceJournalSheet> {
                           minHeight: 6,
                           color: const Color(0xFFDC2626),
                         ),
+                      ),
+                    ],
+                    if (!_isRecording) ...[
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: ChoiceChip(
+                              label: const Center(
+                                child: Text('Phòng họp (Thu xa)', style: TextStyle(fontSize: 12)),
+                              ),
+                              selected: _roomFarFieldMode,
+                              onSelected: _isAnalyzing
+                                  ? null
+                                  : (_) => setState(() => _roomFarFieldMode = true),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: ChoiceChip(
+                              label: const Center(
+                                child: Text('Ghi gần (Lọc ồn)', style: TextStyle(fontSize: 12)),
+                              ),
+                              selected: !_roomFarFieldMode,
+                              onSelected: _isAnalyzing
+                                  ? null
+                                  : (_) => setState(() => _roomFarFieldMode = false),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                     const SizedBox(height: 12),

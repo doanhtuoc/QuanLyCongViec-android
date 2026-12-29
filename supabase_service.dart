@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'gemini_audio_service.dart';
+import 'notification_service.dart';
 import 'models.dart';
 
 class SupabaseService extends ChangeNotifier {
@@ -20,6 +21,7 @@ class SupabaseService extends ChangeNotifier {
   static const _kGeminiModelsCache = 'qlcv_gemini_models_cache';
   static const _kGeminiModelsTs = 'qlcv_gemini_models_ts';
   static const _kSavedRecs = 'qlcv_saved_recordings';
+  static const _kNotifEnabled = 'qlcv_notif_enabled';
 
   String url = '';
   String anonKey = '';
@@ -41,6 +43,8 @@ class SupabaseService extends ChangeNotifier {
   List<SubtaskItem> subtasks = [];
   List<ResultLogItem> logs = [];
   List<DailyNoteItem> notes = [];
+  List<ScheduleItem> schedules = [];
+  bool notificationsEnabled = true;
   List<SavedRecordingItem> savedRecordings = [];
 
   bool get isAuthenticated => isDemo || (accessToken.isNotEmpty && url.isNotEmpty && anonKey.isNotEmpty);
@@ -55,6 +59,7 @@ class SupabaseService extends ChangeNotifier {
     userId = prefs.getString(_kUserId) ?? '';
     isDemo = prefs.getBool(_kDemo) ?? false;
     isDark = prefs.getBool(_kDark) ?? false;
+    notificationsEnabled = prefs.getBool(_kNotifEnabled) ?? true;
     geminiApiKey = prefs.getString(_kGeminiKey) ?? '';
     geminiModel = normalizeGeminiModel(prefs.getString(_kGeminiModel));
     geminiModelsUpdatedAtMs = prefs.getInt(_kGeminiModelsTs) ?? 0;
@@ -339,6 +344,7 @@ class SupabaseService extends ChangeNotifier {
   Future<void> syncAll() async {
     if (isDemo) {
       _loadDemoData();
+      await rescheduleNotifications();
       notifyListeners();
       return;
     }
@@ -365,6 +371,20 @@ class SupabaseService extends ChangeNotifier {
       subtasks = sList is List ? sList.map((e) => SubtaskItem.fromJson(e as Map<String, dynamic>)).toList() : [];
       logs = lList is List ? lList.map((e) => ResultLogItem.fromJson(e as Map<String, dynamic>)).toList() : [];
       notes = nList is List ? nList.map((e) => DailyNoteItem.fromJson(e as Map<String, dynamic>)).toList() : [];
+
+      // Đồng bộ bảng lich_cong_tac (bỏ qua êm nếu Supabase chưa chạy SQL v2.5)
+      try {
+        final scResp = await _request(
+          'GET',
+          '/rest/v1/lich_cong_tac?is_deleted=eq.false&order=ngay.asc,gio_bat_dau.asc&select=*',
+        );
+        final scList = _tryDecode(scResp.body);
+        schedules = scList is List
+            ? scList.map((e) => ScheduleItem.fromJson(e as Map<String, dynamic>)).toList()
+            : [];
+      } catch (_) {}
+
+      await rescheduleNotifications();
 
       final now = DateTime.now();
       lastSyncTime =
@@ -579,6 +599,89 @@ class SupabaseService extends ChangeNotifier {
     }
   }
 
+
+  Future<void> rescheduleNotifications() async {
+    await NotificationService.instance.rescheduleAll(
+      tasks: tasks,
+      subtasks: subtasks,
+      schedules: schedules,
+      enabled: notificationsEnabled,
+    );
+  }
+
+  Future<void> toggleNotifications(bool enabled) async {
+    notificationsEnabled = enabled;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kNotifEnabled, enabled);
+    await rescheduleNotifications();
+    notifyListeners();
+  }
+
+  List<ScheduleItem> upcomingSchedules({int days = 3}) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final limit = today.add(Duration(days: days));
+    final list = schedules.where((sc) {
+      if (sc.isDeleted || sc.trangThai != 'Sắp diễn ra') return false;
+      final dt = DateTime.tryParse(sc.ngay);
+      if (dt == null) return false;
+      final dOnly = DateTime(dt.year, dt.month, dt.day);
+      return !dOnly.isBefore(today) && !dOnly.isAfter(limit);
+    }).toList();
+    list.sort((a, b) {
+      final c = a.ngay.compareTo(b.ngay);
+      return c != 0 ? c : a.gioBatDau.compareTo(b.gioBatDau);
+    });
+    return list;
+  }
+
+  Future<void> upsertSchedule(ScheduleItem item) async {
+    if (!isDemo) {
+      final payload = item.toSupabaseMap();
+      if (userId.isNotEmpty) payload['owner_id'] = userId;
+      try {
+        await _request(
+          'POST',
+          '/rest/v1/lich_cong_tac?on_conflict=id',
+          body: [payload],
+          extraHeaders: {'Prefer': 'resolution=merge-duplicates,return=minimal'},
+        );
+      } catch (e) {
+        lastError = 'Chưa đồng bộ được Lịch công tác lên Cloud (kiểm tra đã chạy supabase_schema.sql v2.5 chưa): $e';
+      }
+    }
+    final idx = schedules.indexWhere((x) => x.id == item.id);
+    if (idx >= 0) {
+      schedules[idx] = item;
+    } else {
+      schedules.add(item);
+    }
+    schedules.sort((a, b) {
+      final c = a.ngay.compareTo(b.ngay);
+      return c != 0 ? c : a.gioBatDau.compareTo(b.gioBatDau);
+    });
+    await rescheduleNotifications();
+    notifyListeners();
+  }
+
+  Future<void> deleteSchedule(String scheduleId) async {
+    final idx = schedules.indexWhere((x) => x.id == scheduleId);
+    if (idx < 0) return;
+    schedules[idx].isDeleted = true;
+    final removed = schedules.removeAt(idx);
+    if (!isDemo) {
+      try {
+        await _request(
+          'PATCH',
+          '/rest/v1/lich_cong_tac?id=eq.${removed.id}',
+          body: {'is_deleted': true, 'updated_at': DateTime.now().toUtc().toIso8601String()},
+        );
+      } catch (_) {}
+    }
+    await rescheduleNotifications();
+    notifyListeners();
+  }
+
   void _loadDemoData() {
     final now = DateTime.now();
     String fmt(DateTime d) =>
@@ -670,6 +773,20 @@ class SupabaseService extends ChangeNotifier {
         loai: 'Ghi chú họp',
         noiDung: 'Ưu tiên hoàn thành báo cáo đấu thầu và trình dự thảo Quy chế trước 16h30.',
         ghim: true,
+      ),
+    ];
+    schedules = [
+      ScheduleItem(
+        id: 'demo-sched-1',
+        tieuDe: 'Họp giao ban tuần & rà soát tiến độ các dự án',
+        loai: 'Họp',
+        ngay: dToday,
+        gioBatDau: '09:00',
+        gioKetThuc: '10:30',
+        diaDiem: 'Phòng họp 302',
+        chuTri: 'Lãnh đạo Vụ',
+        noiDungChuanBi: 'Báo cáo tổng hợp tiến độ giải ngân & đấu thầu',
+        nhacTruocPhut: 15,
       ),
     ];
     lastSyncTime = 'Chế độ Xem thử (Demo)';

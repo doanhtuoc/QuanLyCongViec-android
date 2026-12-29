@@ -520,4 +520,205 @@ Chỉ trả về JSON hợp lệ theo mẫu sau (không bọc thêm chữ thừa
       resolvedModel: resolvedModel,
     );
   }
+
+
+  static String _buildSchedulePrompt() {
+    final now = DateTime.now();
+    final wdNames = ['Thứ Hai', 'Thứ Ba', 'Thứ Tư', 'Thứ Năm', 'Thứ Sáu', 'Thứ Bảy', 'Chủ Nhật'];
+    final wd = wdNames[(now.weekday - 1).clamp(0, 6)];
+    final today = todayIso();
+    return '''Hôm nay là $wd, ngày $today (giờ Việt Nam).
+Hãy phân tích đầu vào (lời nói ghi âm hoặc văn bản lịch công tác) và trích xuất TẤT CẢ các mục lịch họp, công tác, tiếp khách hoặc sự kiện thành mảng JSON thuần túy (KHÔNG viết chữ giải thích ngoài JSON).
+
+Quy tắc:
+- Tự tính chính xác ngày YYYY-MM-DD cho cách nói tương đối ("hôm nay", "ngày mai", "thứ Năm tuần này", "tuần sau"...).
+- Giờ dạng 24h HH:MM (nếu chỉ nói "sáng" -> "08:00", "chiều" -> "14:00").
+- loai chỉ chọn 1 trong 4: "Họp", "Công tác", "Tiếp khách", "Sự kiện".
+- nhac_truoc_phut là số nguyên thuộc 0, 5, 15, 30, 60 (mặc định 15).
+
+Định dạng JSON bắt buộc (mảng):
+[
+  {
+    "tieu_de": "Tên cuộc họp hoặc nội dung công tác",
+    "loai": "Họp",
+    "ngay": "$today",
+    "gio_bat_dau": "09:00",
+    "gio_ket_thuc": "10:30",
+    "dia_diem": "",
+    "chu_tri": "",
+    "thanh_phan": "",
+    "noi_dung_chuan_bi": "",
+    "nhac_truoc_phut": 15
+  }
+]''';
+  }
+
+  static List<ScheduleItem> _parseScheduleArray(String rawText) {
+    var cleaned = rawText.trim();
+    if (cleaned.startsWith('```')) {
+      cleaned = cleaned.replaceFirst(RegExp(r'^```(?:json)?\s*'), '');
+      cleaned = cleaned.replaceFirst(RegExp(r'\s*```$'), '');
+    }
+    final l = cleaned.indexOf('[');
+    final r = cleaned.lastIndexOf(']');
+    if (l >= 0 && r > l) {
+      cleaned = cleaned.substring(l, r + 1);
+    }
+    final decoded = jsonDecode(cleaned);
+    final list = decoded is List ? decoded : (decoded is Map ? [decoded] : <dynamic>[]);
+    final out = <ScheduleItem>[];
+    for (final item in list) {
+      if (item is! Map) continue;
+      final map = Map<String, dynamic>.from(item);
+      final title = (map['tieu_de'] ?? '').toString().trim();
+      if (title.isEmpty) continue;
+      final loaiRaw = (map['loai'] ?? 'Họp').toString().trim();
+      final loai = kScheduleTypes.contains(loaiRaw) ? loaiRaw : 'Họp';
+      final leadRaw = int.tryParse('${map['nhac_truoc_phut'] ?? 15}') ?? 15;
+      final lead = kScheduleRemindOptions.contains(leadRaw) ? leadRaw : 15;
+      out.add(
+        ScheduleItem(
+          id: generateUuidV4(),
+          tieuDe: title,
+          loai: loai,
+          ngay: (map['ngay'] ?? todayIso()).toString().trim().substring(0, (map['ngay'] ?? todayIso()).toString().trim().length >= 10 ? 10 : (map['ngay'] ?? todayIso()).toString().trim().length),
+          gioBatDau: (map['gio_bat_dau'] ?? '08:30').toString().trim(),
+          gioKetThuc: (map['gio_ket_thuc'] ?? '').toString().trim(),
+          diaDiem: (map['dia_diem'] ?? '').toString().trim(),
+          chuTri: (map['chu_tri'] ?? '').toString().trim(),
+          thanhPhan: (map['thanh_phan'] ?? '').toString().trim(),
+          noiDungChuanBi: (map['noi_dung_chuan_bi'] ?? '').toString().trim(),
+          nhacTruocPhut: lead,
+          trangThai: 'Sắp diễn ra',
+        ),
+      );
+    }
+    return out;
+  }
+
+  static Future<List<ScheduleItem>> parseSchedulesFromAudio({
+    required String apiKey,
+    required String model,
+    required String audioFilePath,
+    void Function(String newModel)? onModelFallback,
+  }) async {
+    final cleanKey = apiKey.trim();
+    if (cleanKey.isEmpty) {
+      throw Exception('Chưa nhập Gemini API Key trong mục Cài đặt.');
+    }
+    final file = File(audioFilePath);
+    if (!await file.exists()) {
+      throw Exception('Không tìm thấy tệp ghi âm.');
+    }
+    final bytes = await file.readAsBytes();
+    final b64 = base64Encode(bytes);
+    final payload = {
+      'contents': [
+        {
+          'parts': [
+            {'text': _buildSchedulePrompt()},
+            {
+              'inline_data': {
+                'mime_type': 'audio/mp4',
+                'data': b64,
+              }
+            }
+          ]
+        }
+      ],
+      'generationConfig': {'temperature': 0.1},
+    };
+    final text = await _callGenerateWithFallback(
+      apiKey: cleanKey,
+      model: model,
+      payload: payload,
+      onModelFallback: onModelFallback,
+    );
+    return _parseScheduleArray(text);
+  }
+
+  static Future<List<ScheduleItem>> parseSchedulesFromText({
+    required String apiKey,
+    required String model,
+    required String inputText,
+    void Function(String newModel)? onModelFallback,
+  }) async {
+    final cleanKey = apiKey.trim();
+    if (cleanKey.isEmpty) {
+      throw Exception('Chưa nhập Gemini API Key trong mục Cài đặt.');
+    }
+    final payload = {
+      'contents': [
+        {
+          'parts': [
+            {'text': '${_buildSchedulePrompt()}\n\nNội dung lịch cần phân tích:\n$inputText'},
+          ]
+        }
+      ],
+      'generationConfig': {'temperature': 0.1},
+    };
+    final text = await _callGenerateWithFallback(
+      apiKey: cleanKey,
+      model: model,
+      payload: payload,
+      onModelFallback: onModelFallback,
+    );
+    return _parseScheduleArray(text);
+  }
+
+  static Future<String> _callGenerateWithFallback({
+    required String apiKey,
+    required String model,
+    required Map<String, dynamic> payload,
+    void Function(String newModel)? onModelFallback,
+  }) async {
+    var activeModel = normalizeGeminiModel(model);
+    final tried = <String>{};
+    for (int attempt = 0; attempt < 3; attempt++) {
+      tried.add(activeModel);
+      final uri = Uri.parse(
+        'https://generativelanguage.googleapis.com/v1beta/models/$activeModel:generateContent?key=${Uri.encodeQueryComponent(apiKey)}',
+      );
+      final resp = await http
+          .post(uri, headers: {'Content-Type': 'application/json'}, body: jsonEncode(payload))
+          .timeout(const Duration(seconds: 90));
+      if (resp.statusCode == 200) {
+        final data = jsonDecode(resp.body) as Map<String, dynamic>;
+        final candidates = data['candidates'] as List<dynamic>? ?? [];
+        if (candidates.isEmpty) {
+          throw Exception('Gemini AI không trả về kết quả.');
+        }
+        final parts = (candidates.first['content']?['parts'] as List<dynamic>?) ?? [];
+        final txt = parts.map((p) => (p['text'] ?? '').toString()).join('
+').trim();
+        if (attempt > 0 && onModelFallback != null) {
+          onModelFallback(activeModel);
+        }
+        return txt;
+      }
+      if (resp.statusCode == 404 || resp.statusCode == 429 || resp.statusCode == 503) {
+        String? nextModel;
+        try {
+          final live = await fetchAvailableModels(apiKey);
+          for (final m in live) {
+            if (!tried.contains(m.id)) {
+              nextModel = m.id;
+              break;
+            }
+          }
+        } catch (_) {}
+        nextModel ??= kGeminiModelCatalog.map((e) => e.id).firstWhere(
+              (id) => !tried.contains(id),
+              orElse: () => '',
+            );
+        if (nextModel.isNotEmpty) {
+          activeModel = nextModel;
+          continue;
+        }
+      }
+      throw Exception('Lỗi Gemini (${resp.statusCode}): ${resp.body.length > 220 ? resp.body.substring(0, 220) : resp.body}');
+    }
+    throw Exception('Không tìm được model Gemini khả dụng.');
+  }
+
 }

@@ -1,6 +1,6 @@
 import 'dart:math';
 
-const String kAppVersion = '2.1';
+const String kAppVersion = '2.5';
 const String kAppReleaseDate = '31/12/2026';
 
 const List<String> kStatuses = [
@@ -421,4 +421,120 @@ class SavedRecordingItem {
             : int.tryParse('${j['fileSizeBytes'] ?? 0}') ?? 0,
         isProcessed: j['isProcessed'] == true,
       );
+}
+
+
+const List<String> kScheduleTypes = [
+  'Họp',
+  'Công tác',
+  'Tiếp khách',
+  'Sự kiện',
+];
+
+const List<String> kScheduleStatuses = [
+  'Sắp diễn ra',
+  'Đã xong',
+  'Hoãn/Hủy',
+];
+
+const List<int> kScheduleRemindOptions = [0, 5, 15, 30, 60];
+
+bool matchesTimeFilter(
+  String? isoDate, {
+  required String mode, // 'all' | 'day' | 'month' | 'quarter' | 'year'
+  String dayIso = '',
+  int year = 2026,
+  int month = 1,
+  int quarter = 1,
+}) {
+  if (mode == 'all') return true;
+  final s = (isoDate ?? '').trim();
+  if (s.length < 10) return false;
+  final y = int.tryParse(s.substring(0, 4));
+  final mo = int.tryParse(s.substring(5, 7));
+  if (y == null || mo == null) return false;
+  switch (mode) {
+    case 'day':
+      return dayIso.isEmpty || s.substring(0, 10) == dayIso.substring(0, 10);
+    case 'month':
+      return y == year && mo == month;
+    case 'quarter':
+      final q = ((mo - 1) ~/ 3) + 1;
+      return y == year && q == quarter;
+    case 'year':
+      return y == year;
+    default:
+      return true;
+  }
+}
+
+class ScheduleItem {
+  String id;
+  String tieuDe;
+  String loai;
+  String ngay;
+  String gioBatDau;
+  String gioKetThuc;
+  String diaDiem;
+  String chuTri;
+  String thanhPhan;
+  String noiDungChuanBi;
+  String? nhiemVuId;
+  int nhacTruocPhut;
+  String trangThai;
+  bool isDeleted;
+
+  ScheduleItem({
+    required this.id,
+    required this.tieuDe,
+    this.loai = 'Họp',
+    required this.ngay,
+    this.gioBatDau = '08:30',
+    this.gioKetThuc = '',
+    this.diaDiem = '',
+    this.chuTri = '',
+    this.thanhPhan = '',
+    this.noiDungChuanBi = '',
+    this.nhiemVuId,
+    this.nhacTruocPhut = 15,
+    this.trangThai = 'Sắp diễn ra',
+    this.isDeleted = false,
+  });
+
+  factory ScheduleItem.fromJson(Map<String, dynamic> j) => ScheduleItem(
+        id: (j['id'] ?? '').toString(),
+        tieuDe: (j['tieu_de'] ?? '').toString(),
+        loai: (j['loai'] ?? 'Họp').toString(),
+        ngay: (j['ngay'] ?? todayIso()).toString(),
+        gioBatDau: (j['gio_bat_dau'] ?? '08:30').toString(),
+        gioKetThuc: (j['gio_ket_thuc'] ?? '').toString(),
+        diaDiem: (j['dia_diem'] ?? '').toString(),
+        chuTri: (j['chu_tri'] ?? '').toString(),
+        thanhPhan: (j['thanh_phan'] ?? '').toString(),
+        noiDungChuanBi: (j['noi_dung_chuan_bi'] ?? '').toString(),
+        nhiemVuId: j['nhiem_vu_id']?.toString(),
+        nhacTruocPhut: (j['nhac_truoc_phut'] is int)
+            ? j['nhac_truoc_phut'] as int
+            : int.tryParse('${j['nhac_truoc_phut'] ?? 15}') ?? 15,
+        trangThai: (j['trang_thai'] ?? 'Sắp diễn ra').toString(),
+        isDeleted: j['is_deleted'] == true || j['is_deleted'] == 1,
+      );
+
+  Map<String, dynamic> toSupabaseMap() => {
+        'id': id,
+        'tieu_de': tieuDe,
+        'loai': loai,
+        'ngay': ngay,
+        'gio_bat_dau': gioBatDau,
+        'gio_ket_thuc': gioKetThuc,
+        'dia_diem': diaDiem,
+        'chu_tri': chuTri,
+        'thanh_phan': thanhPhan,
+        'noi_dung_chuan_bi': noiDungChuanBi,
+        'nhiem_vu_id': (nhiemVuId == null || nhiemVuId!.isEmpty) ? null : nhiemVuId,
+        'nhac_truoc_phut': nhacTruocPhut,
+        'trang_thai': trangThai,
+        'updated_at': DateTime.now().toUtc().toIso8601String(),
+        'is_deleted': isDeleted,
+      };
 }
