@@ -130,17 +130,19 @@ jobs:
           if perm_xml:
               txt = txt.replace("<application", f"{perm_xml}\n    <application", 1)
 
-          receivers = """
-        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
-        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
-            <intent-filter>
-                <action android:name="android.intent.action.BOOT_COMPLETED"/>
-                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
-                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
-                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>
-            </intent-filter>
-        </receiver>
-"""
+          receivers = "\n".join([
+              "",
+              '        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />',
+              '        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">',
+              '            <intent-filter>',
+              '                <action android:name="android.intent.action.BOOT_COMPLETED"/>',
+              '                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>',
+              '                <action android:name="android.intent.action.QUICKBOOT_POWERON" />',
+              '                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>',
+              '            </intent-filter>',
+              '        </receiver>',
+              "",
+          ])
           if "ScheduledNotificationReceiver" not in txt:
               txt = txt.replace("</application>", f"{receivers}    </application>", 1)
           mf.write_text(txt, encoding="utf-8")
