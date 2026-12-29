@@ -1,4 +1,4 @@
-name: Build Android APK (Quản Lý Công Việc v2.1)
+name: Build Android APK (Quản Lý Công Việc v2.5)
 
 on:
   push:
@@ -27,19 +27,33 @@ jobs:
                   else:
                       shutil.copy2(item, dst)
 
-          # Tự động sắp xếp đúng vị trí nếu người dùng upload phẳng các tệp .dart
+          # Tự động sắp xếp đúng vị trí (ghi đè bản mới nếu người dùng upload phẳng ở trang gốc)
           lib = root / "lib"
           screens = lib / "screens"
           screens.mkdir(parents=True, exist_ok=True)
 
-          for name in ["main.dart", "models.dart", "supabase_service.dart", "gemini_audio_service.dart"]:
-              if (root / name).exists() and not (lib / name).exists():
+          core_dart = [
+              "main.dart",
+              "models.dart",
+              "supabase_service.dart",
+              "gemini_audio_service.dart",
+              "notification_service.dart",
+          ]
+          for name in core_dart:
+              if (root / name).exists():
                   shutil.move(str(root / name), str(lib / name))
 
-          for name in ["login_screen.dart", "home_screen.dart", "task_detail_screen.dart", "voice_journal_sheet.dart"]:
-              if (root / name).exists() and not (screens / name).exists():
+          screen_dart = [
+              "login_screen.dart",
+              "home_screen.dart",
+              "task_detail_screen.dart",
+              "voice_journal_sheet.dart",
+              "schedule_screen.dart",
+          ]
+          for name in screen_dart:
+              if (root / name).exists():
                   shutil.move(str(root / name), str(screens / name))
-              elif (lib / name).exists() and not (screens / name).exists():
+              elif (lib / name).exists():
                   shutil.move(str(lib / name), str(screens / name))
 
           # Đảm bảo assets/icon.png luôn tồn tại (tự vẽ 512x512 nếu thiếu)
@@ -56,7 +70,6 @@ jobs:
                   for y in range(h):
                       row = bytearray([0])
                       for x in range(w):
-                          # Dấu tích trắng gọn giữa nền xanh #1E3A8A
                           in_check = (
                               (150 <= x <= 235 and abs((y - 260) - (x - 150)) <= 22)
                               or (225 <= x <= 375 and abs((y - 345) + (x - 225)) <= 22)
@@ -91,27 +104,75 @@ jobs:
           rm -rf android
           cp -r /tmp/qlcv_scaffold/android ./android
 
-      - name: Configure AndroidManifest (App name, Internet & Record Audio permissions)
+      - name: Configure AndroidManifest & Gradle desugaring (Notifications, Audio, Internet)
         run: |
           python3 - << 'PY'
           from pathlib import Path
           import re
 
+          # 1. AndroidManifest.xml
           mf = Path("android/app/src/main/AndroidManifest.xml")
           txt = mf.read_text(encoding="utf-8")
-          for perm in [
+          txt = re.sub(r'android:label="[^"]*"', 'android:label="Quản Lý Công Việc"', txt)
+          perms = [
               "android.permission.INTERNET",
               "android.permission.RECORD_AUDIO",
-          ]:
-              if perm not in txt:
-                  txt = txt.replace(
-                      "<application",
-                      f'    <uses-permission android:name="{perm}"/>\n    <application',
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.SCHEDULE_EXACT_ALARM",
+              "android.permission.RECEIVE_BOOT_COMPLETED",
+              "android.permission.VIBRATE",
+          ]
+          perm_xml = "\n".join(
+              f'    <uses-permission android:name="{p}" />'
+              for p in perms
+              if p not in txt
+          )
+          if perm_xml:
+              txt = txt.replace("<application", f"{perm_xml}\n    <application", 1)
+
+          receivers = """
+        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver" />
+        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>
+            </intent-filter>
+        </receiver>
+"""
+          if "ScheduledNotificationReceiver" not in txt:
+              txt = txt.replace("</application>", f"{receivers}    </application>", 1)
+          mf.write_text(txt, encoding="utf-8")
+          print("Updated AndroidManifest.xml OK")
+
+          # 2. Enable coreLibraryDesugaring for flutter_local_notifications
+          kts = Path("android/app/build.gradle.kts")
+          grv = Path("android/app/build.gradle")
+          if kts.exists():
+              g = kts.read_text(encoding="utf-8")
+              if "isCoreLibraryDesugaringEnabled" not in g:
+                  g = g.replace(
+                      "compileOptions {",
+                      "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
                       1,
                   )
-          txt = re.sub(r'android:label="[^"]*"', 'android:label="Quản Lý Công Việc"', txt, count=1)
-          mf.write_text(txt, encoding="utf-8")
-          print("Updated AndroidManifest.xml with INTERNET & RECORD_AUDIO")
+              if "desugar_jdk_libs" not in g:
+                  g = g.rstrip() + '\n\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
+              kts.write_text(g, encoding="utf-8")
+              print("Patched build.gradle.kts with coreLibraryDesugaring OK")
+          elif grv.exists():
+              g = grv.read_text(encoding="utf-8")
+              if "coreLibraryDesugaringEnabled" not in g:
+                  g = g.replace(
+                      "compileOptions {",
+                      "compileOptions {\n        coreLibraryDesugaringEnabled true",
+                      1,
+                  )
+              if "desugar_jdk_libs" not in g:
+                  g = g.rstrip() + '\n\ndependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"\n}\n'
+              grv.write_text(g, encoding="utf-8")
+              print("Patched build.gradle with coreLibraryDesugaring OK")
           PY
 
       - name: Install packages & generate app icons
@@ -125,11 +186,11 @@ jobs:
       - name: Build Release APK
         run: |
           flutter build apk --release
-          cp build/app/outputs/flutter-apk/app-release.apk QuanLyCongViec_Mobile_v2.1.apk
+          cp build/app/outputs/flutter-apk/app-release.apk QuanLyCongViec_Mobile_v2.5.apk
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: QuanLyCongViec_Mobile_v2.1_APK
-          path: QuanLyCongViec_Mobile_v2.1.apk
-          retention-days: 90
+          name: QuanLyCongViec_Mobile_v2.5_APK
+          path: QuanLyCongViec_Mobile_v2.5.apk
+          retention-days: 30
