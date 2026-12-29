@@ -148,6 +148,31 @@ class AudioAiResult {
   });
 }
 
+
+class VoiceTaskDraft {
+  final String tenNhiemVu;
+  final String nhomCongViec;
+  final String vaiTro;
+  final String mucUuTien;
+  final String hanHoanThanh;
+  final String gioHan;
+  final String donViGiao;
+  final String sanPhamYeuCau;
+  final String noiDung;
+
+  const VoiceTaskDraft({
+    required this.tenNhiemVu,
+    this.nhomCongViec = '',
+    this.vaiTro = 'Chủ trì',
+    this.mucUuTien = 'Trung bình',
+    this.hanHoanThanh = '',
+    this.gioHan = '',
+    this.donViGiao = '',
+    this.sanPhamYeuCau = '',
+    this.noiDung = '',
+  });
+}
+
 class GeminiAudioService {
   static const int _inlineLimitBytes = 18 * 1024 * 1024; // 18 MB
 
@@ -664,6 +689,116 @@ Quy tắc:
       onModelFallback: onModelFallback,
     );
     return _parseScheduleArray(text);
+  }
+
+
+  static String _buildTaskVoicePrompt(List<String> existingGroups) {
+    final today = todayIso();
+    final wd = DateTime.now().weekday;
+    const wdNames = ['Thứ 2', 'Thứ 3', 'Thứ 4', 'Thứ 5', 'Thứ 6', 'Thứ 7', 'Chủ nhật'];
+    final todayWd = wdNames[(wd - 1).clamp(0, 6)];
+    final grpHint = existingGroups.isNotEmpty
+        ? 'Danh sách nhóm công việc hiện có của người dùng: ${existingGroups.join(', ')}. Nếu phù hợp hãy chọn đúng tên một nhóm trong danh sách này; nếu người dùng nêu nhóm mới thì ghi theo lời nói; nếu không rõ để "".'
+        : 'Nếu người dùng nêu nhóm công việc thì điền vào nhom_cong_viec, nếu không rõ để "".';
+    return 'Hôm nay là $todayWd ngày $today.\n'
+        'Hãy nghe đoạn ghi âm tiếng Việt mô tả một công việc / nhiệm vụ cần làm và trích xuất CHỈ MỘT JSON Object (không markdown, không giải thích):\n'
+        '{\n'
+        '  "ten_nhiem_vu": "Tên ngắn gọn, rõ ràng của công việc",\n'
+        '  "nhom_cong_viec": "Tên nhóm công việc (nếu có)",\n'
+        '  "vai_tro": "Chủ trì | Phối hợp | Theo dõi",\n'
+        '  "muc_uu_tien": "Khẩn cấp | Cao | Trung bình | Thấp",\n'
+        '  "han_hoan_thanh": "YYYY-MM-DD (tính chính xác theo ngày hôm nay $today, nếu không nhắc hạn để rỗng)",\n'
+        '  "gio_han": "HH:MM 24h (nếu có nhắc giờ hạn, ví dụ 16:30, không có để rỗng)",\n'
+        '  "don_vi_giao": "Đơn vị / lãnh đạo giao việc (nếu có)",\n'
+        '  "san_pham_yeu_cau": "Sản phẩm / báo cáo cần nộp (nếu có)",\n'
+        '  "noi_dung": "Chi tiết nội dung công việc cần thực hiện"\n'
+        '}\n'
+        '$grpHint';
+  }
+
+  static Future<VoiceTaskDraft> parseTaskFromAudio({
+    required String apiKey,
+    required String model,
+    required String audioFilePath,
+    List<String> existingGroups = const [],
+    void Function(String newModel)? onModelFallback,
+  }) async {
+    final cleanKey = apiKey.trim();
+    if (cleanKey.isEmpty) {
+      throw Exception('Chưa nhập Gemini API Key trong mục Cài đặt.');
+    }
+    final file = File(audioFilePath);
+    if (!await file.exists()) {
+      throw Exception('Không tìm thấy tệp ghi âm.');
+    }
+    final bytes = await file.readAsBytes();
+    final b64 = base64Encode(bytes);
+    final payload = {
+      'contents': [
+        {
+          'parts': [
+            {'text': _buildTaskVoicePrompt(existingGroups)},
+            {
+              'inline_data': {
+                'mime_type': 'audio/mp4',
+                'data': b64,
+              }
+            }
+          ]
+        }
+      ],
+      'generationConfig': {'temperature': 0.1},
+    };
+    final text = await _callGenerateWithFallback(
+      apiKey: cleanKey,
+      model: model,
+      payload: payload,
+      onModelFallback: onModelFallback,
+    );
+    var cleaned = text.trim();
+    if (cleaned.startsWith('```')) {
+      cleaned = cleaned.replaceFirst(RegExp(r'^```[a-zA-Z]*\s*'), '');
+      cleaned = cleaned.replaceFirst(RegExp(r'\s*```$'), '');
+    }
+    final s = cleaned.indexOf('{');
+    final e = cleaned.lastIndexOf('}');
+    if (s < 0 || e <= s) {
+      throw Exception('AI không trích xuất được thông tin công việc rõ ràng. Hãy thử nói lại.');
+    }
+    final raw = jsonDecode(cleaned.substring(s, e + 1));
+    if (raw is! Map) {
+      throw Exception('Dữ liệu AI trả về không đúng định dạng.');
+    }
+    final m = Map<String, dynamic>.from(raw);
+    final title = (m['ten_nhiem_vu'] ?? '').toString().trim();
+    if (title.isEmpty) {
+      throw Exception('AI chưa nghe rõ tên công việc. Hãy thử nói lại rõ hơn.');
+    }
+    final rawRole = (m['vai_tro'] ?? 'Chủ trì').toString().trim();
+    final role = kRoles.contains(rawRole) ? rawRole : 'Chủ trì';
+    final rawPrio = (m['muc_uu_tien'] ?? 'Trung bình').toString().trim();
+    final prio = kPriorities.contains(rawPrio) ? rawPrio : 'Trung bình';
+    var due = (m['han_hoan_thanh'] ?? '').toString().trim();
+    if (due.isNotEmpty && !RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(due)) {
+      due = '';
+    }
+    var gio = (m['gio_han'] ?? '').toString().trim();
+    if (gio.isNotEmpty && !RegExp(r'^\d{1,2}:\d{2}$').hasMatch(gio)) {
+      gio = '';
+    } else if (gio.length == 4) {
+      gio = '0$gio';
+    }
+    return VoiceTaskDraft(
+      tenNhiemVu: title,
+      nhomCongViec: (m['nhom_cong_viec'] ?? '').toString().trim(),
+      vaiTro: role,
+      mucUuTien: prio,
+      hanHoanThanh: due,
+      gioHan: gio,
+      donViGiao: (m['don_vi_giao'] ?? '').toString().trim(),
+      sanPhamYeuCau: (m['san_pham_yeu_cau'] ?? '').toString().trim(),
+      noiDung: (m['noi_dung'] ?? '').toString().trim(),
+    );
   }
 
   static Future<String> _callGenerateWithFallback({

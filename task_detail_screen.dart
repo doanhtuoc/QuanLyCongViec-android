@@ -1,4 +1,9 @@
+import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:record/record.dart';
+import '../gemini_audio_service.dart';
 import '../models.dart';
 import '../supabase_service.dart';
 
@@ -35,6 +40,8 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
   late String _deadline;
   late int _progress;
   bool _saving = false;
+  bool _customGroupMode = false;
+  static const String _kNewGroupSentinel = '__NEW_GROUP__';
 
   @override
   void initState() {
@@ -493,6 +500,41 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
     );
   }
 
+
+  Future<void> _openVoiceTaskInput() async {
+    if (widget.service.geminiApiKey.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Vui lòng nhập Gemini API Key trong tab Cài đặt trước.')),
+      );
+      return;
+    }
+    final draft = await showModalBottomSheet<VoiceTaskDraft>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      builder: (_) => _VoiceTaskSheet(service: widget.service),
+    );
+    if (draft == null || !mounted) return;
+    setState(() {
+      if (draft.tenNhiemVu.isNotEmpty) _titleCtrl.text = draft.tenNhiemVu;
+      if (draft.nhomCongViec.isNotEmpty) {
+        _groupCtrl.text = draft.nhomCongViec;
+        final existing = widget.service.allGroups;
+        _customGroupMode = !existing.contains(draft.nhomCongViec);
+      }
+      if (kRoles.contains(draft.vaiTro)) _role = draft.vaiTro;
+      if (kPriorities.contains(draft.mucUuTien)) _priority = draft.mucUuTien;
+      if (draft.hanHoanThanh.isNotEmpty) _deadline = draft.hanHoanThanh;
+      if (draft.gioHan.isNotEmpty) _gioCtrl.text = draft.gioHan;
+      if (draft.donViGiao.isNotEmpty) _donViCtrl.text = draft.donViGiao;
+      if (draft.sanPhamYeuCau.isNotEmpty) _productCtrl.text = draft.sanPhamYeuCau;
+      if (draft.noiDung.isNotEmpty) _descCtrl.text = draft.noiDung;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('AI đã điền thông tin công việc — vui lòng kiểm tra và bấm LƯU.')),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final subs = _isNew ? <SubtaskItem>[] : widget.service.subtasksFor(_taskId);
@@ -502,6 +544,11 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
       appBar: AppBar(
         title: Text(_isNew ? 'Thêm công việc mới' : 'Chi tiết công việc'),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.mic),
+            tooltip: 'Nhập công việc bằng lời nói (AI)',
+            onPressed: _openVoiceTaskInput,
+          ),
           if (!_isNew)
             IconButton(
               icon: const Icon(Icons.delete_outline),
@@ -524,6 +571,14 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
+                  if (_isNew) ...[
+                    FilledButton.tonalIcon(
+                      onPressed: _openVoiceTaskInput,
+                      icon: const Icon(Icons.mic, color: Color(0xFFDC2626)),
+                      label: const Text('Nói để AI tự điền công việc'),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
                   TextField(
                     controller: _titleCtrl,
                     decoration: const InputDecoration(
@@ -532,13 +587,66 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  TextField(
-                    controller: _groupCtrl,
-                    decoration: const InputDecoration(
-                      labelText: 'Nhóm công việc',
-                      hintText: 'VD: Công tác Đấu thầu, Kế hoạch...',
-                      border: OutlineInputBorder(),
-                    ),
+                  Builder(
+                    builder: (_) {
+                      final groups = widget.service.allGroups;
+                      final curGroup = _groupCtrl.text.trim();
+                      final dropdownValue = _customGroupMode
+                          ? _kNewGroupSentinel
+                          : (curGroup.isEmpty
+                              ? ''
+                              : (groups.contains(curGroup) ? curGroup : _kNewGroupSentinel));
+                      final showCustomField = _customGroupMode || (curGroup.isNotEmpty && !groups.contains(curGroup));
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          DropdownButtonFormField<String>(
+                            value: dropdownValue,
+                            isExpanded: true,
+                            decoration: const InputDecoration(
+                              labelText: 'Nhóm công việc',
+                              border: OutlineInputBorder(),
+                            ),
+                            items: [
+                              const DropdownMenuItem(value: '', child: Text('— Chưa phân nhóm —')),
+                              ...groups.map((g) => DropdownMenuItem(
+                                    value: g,
+                                    child: Text(g, overflow: TextOverflow.ellipsis),
+                                  )),
+                              const DropdownMenuItem(
+                                value: _kNewGroupSentinel,
+                                child: Text('+ Nhập tên nhóm mới...', style: TextStyle(color: Color(0xFF1E3A8A), fontWeight: FontWeight.w600)),
+                              ),
+                            ],
+                            onChanged: (v) {
+                              setState(() {
+                                if (v == _kNewGroupSentinel) {
+                                  _customGroupMode = true;
+                                  if (groups.contains(_groupCtrl.text.trim())) {
+                                    _groupCtrl.clear();
+                                  }
+                                } else {
+                                  _customGroupMode = false;
+                                  _groupCtrl.text = v ?? '';
+                                }
+                              });
+                            },
+                          ),
+                          if (showCustomField) ...[
+                            const SizedBox(height: 8),
+                            TextField(
+                              controller: _groupCtrl,
+                              decoration: const InputDecoration(
+                                labelText: 'Tên nhóm công việc mới',
+                                hintText: 'VD: Công tác Đấu thầu, Kế hoạch...',
+                                border: OutlineInputBorder(),
+                                isDense: true,
+                              ),
+                            ),
+                          ],
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 10),
                   Row(
@@ -800,6 +908,174 @@ class _TaskDetailScreenState extends State<TaskDetailScreen> {
               ),
           ],
           const SizedBox(height: 24),
+        ],
+      ),
+    );
+  }
+}
+
+
+class _VoiceTaskSheet extends StatefulWidget {
+  final SupabaseService service;
+  const _VoiceTaskSheet({required this.service});
+
+  @override
+  State<_VoiceTaskSheet> createState() => _VoiceTaskSheetState();
+}
+
+class _VoiceTaskSheetState extends State<_VoiceTaskSheet> {
+  final AudioRecorder _recorder = AudioRecorder();
+  bool _isRecording = false;
+  bool _isAnalyzing = false;
+  int _elapsed = 0;
+  Timer? _timer;
+  String? _audioPath;
+  String? _err;
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _recorder.dispose();
+    super.dispose();
+  }
+
+  Future<void> _toggleRecord() async {
+    if (!_isRecording) {
+      final ok = await _recorder.hasPermission();
+      if (!ok) {
+        setState(() => _err = 'Cần cấp quyền Micro để nhập công việc bằng lời nói.');
+        return;
+      }
+      final docs = await getApplicationDocumentsDirectory();
+      final dir = Directory('${docs.path}/recordings');
+      if (!await dir.exists()) await dir.create(recursive: true);
+      final path = '${dir.path}/qlcv_task_${DateTime.now().millisecondsSinceEpoch}.m4a';
+      await _recorder.start(
+        const RecordConfig(
+          encoder: AudioEncoder.aacLc,
+          bitRate: 96000,
+          sampleRate: 44100,
+          numChannels: 1,
+          autoGain: true,
+          echoCancel: false,
+          noiseSuppress: false,
+          androidConfig: AndroidRecordConfig(
+            audioSource: AndroidAudioSource.camcorder,
+          ),
+        ),
+        path: path,
+      );
+      _timer?.cancel();
+      _timer = Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) setState(() => _elapsed++);
+      });
+      setState(() {
+        _isRecording = true;
+        _elapsed = 0;
+        _audioPath = path;
+        _err = null;
+      });
+    } else {
+      _timer?.cancel();
+      final stoppedPath = await _recorder.stop();
+      setState(() {
+        _isRecording = false;
+        _audioPath = stoppedPath ?? _audioPath;
+      });
+      if (_audioPath != null) {
+        await _analyze();
+      }
+    }
+  }
+
+  Future<void> _analyze() async {
+    if (_audioPath == null) return;
+    setState(() {
+      _isAnalyzing = true;
+      _err = null;
+    });
+    try {
+      final draft = await GeminiAudioService.parseTaskFromAudio(
+        apiKey: widget.service.geminiApiKey,
+        model: widget.service.geminiModel,
+        audioFilePath: _audioPath!,
+        existingGroups: widget.service.allGroups,
+        onModelFallback: (m) => widget.service.saveGeminiSettings(
+          apiKey: widget.service.geminiApiKey,
+          model: m,
+        ),
+      );
+      if (mounted) {
+        Navigator.pop(context, draft);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _err = e.toString().replaceFirst('Exception: ', ''));
+      }
+    } finally {
+      if (mounted) setState(() => _isAnalyzing = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final mm = (_elapsed ~/ 60).toString().padLeft(2, '0');
+    final ss = (_elapsed % 60).toString().padLeft(2, '0');
+    return Padding(
+      padding: EdgeInsets.only(
+        left: 16,
+        right: 16,
+        top: 14,
+        bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.mic, color: Color(0xFFDC2626)),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text('Thêm công việc bằng lời nói (AI)', style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
+              ),
+              IconButton(
+                icon: const Icon(Icons.close),
+                onPressed: _isRecording ? null : () => Navigator.pop(context),
+              ),
+            ],
+          ),
+          const Text(
+            'Ví dụ: "Nhóm Công tác Đấu thầu, thẩm định hồ sơ gói số 3, mức ưu tiên cao, hạn chiều thứ sáu lúc 16 giờ 30".',
+            style: TextStyle(fontSize: 12, color: Color(0xFF64748B)),
+          ),
+          const SizedBox(height: 16),
+          Center(
+            child: FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: _isRecording ? const Color(0xFFB45309) : const Color(0xFFDC2626),
+                padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 12),
+              ),
+              onPressed: _isAnalyzing ? null : _toggleRecord,
+              icon: Icon(_isRecording ? Icons.stop : Icons.mic),
+              label: Text(_isRecording ? 'Dừng & Phân tích ($mm:$ss)' : 'Bắt đầu nói'),
+            ),
+          ),
+          if (_isAnalyzing) ...[
+            const SizedBox(height: 14),
+            const Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+                SizedBox(width: 8),
+                Text('Gemini AI đang trích xuất thông tin công việc...'),
+              ],
+            ),
+          ],
+          if (_err != null) ...[
+            const SizedBox(height: 12),
+            Text(_err!, style: const TextStyle(fontSize: 12, color: Color(0xFFDC2626))),
+          ],
         ],
       ),
     );

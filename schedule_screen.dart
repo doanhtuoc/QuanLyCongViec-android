@@ -170,7 +170,18 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
                       ),
                   ],
                 ),
-                const SizedBox(height: 8),
+                if (existing == null) ...[
+                  const SizedBox(height: 8),
+                  FilledButton.tonalIcon(
+                    onPressed: () {
+                      Navigator.pop(ctx);
+                      _openVoiceScheduleSheet();
+                    },
+                    icon: const Icon(Icons.mic, size: 18, color: Color(0xFFDC2626)),
+                    label: const Text('Nói để AI tự tạo lịch nhanh'),
+                  ),
+                ],
+                const SizedBox(height: 10),
                 TextField(
                   controller: titleCtrl,
                   decoration: const InputDecoration(
@@ -783,6 +794,11 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
         title: const Text('Lịch công tác & họp'),
         actions: [
           IconButton(
+            icon: const Icon(Icons.mic),
+            tooltip: 'Nhập lịch bằng lời nói (AI)',
+            onPressed: _openVoiceScheduleSheet,
+          ),
+          IconButton(
             icon: const Icon(Icons.paste_outlined),
             tooltip: 'Dán lịch tuần bằng AI',
             onPressed: _openPasteScheduleAiSheet,
@@ -823,25 +839,44 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
           ),
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  for (final item in const [('week', 'Tuần này'), ('month', 'Tháng này'), ('all', 'Tất cả')])
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ChoiceChip(
+                        label: Text(item.$2, style: const TextStyle(fontSize: 12)),
+                        selected: _quickScope == item.$1,
+                        onSelected: (_) => setState(() {
+                          _quickScope = item.$1;
+                          _timeMode = 'all';
+                        }),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(12, 6, 12, 2),
             child: Row(
               children: [
-                for (final item in const [('week', 'Tuần này'), ('month', 'Tháng này'), ('all', 'Tất cả')])
-                  Padding(
-                    padding: const EdgeInsets.only(right: 6),
-                    child: ChoiceChip(
-                      label: Text(item.$2, style: const TextStyle(fontSize: 12)),
-                      selected: _quickScope == item.$1,
-                      onSelected: (_) => setState(() {
-                        _quickScope = item.$1;
-                        _timeMode = 'all';
-                      }),
-                    ),
+                Expanded(
+                  child: FilledButton.tonalIcon(
+                    onPressed: _openVoiceScheduleSheet,
+                    icon: const Icon(Icons.mic, size: 18, color: Color(0xFFDC2626)),
+                    label: const Text('Nói nhập lịch (AI)', style: TextStyle(fontSize: 12.5)),
                   ),
-                const Spacer(),
-                FilledButton.tonalIcon(
-                  onPressed: _openVoiceScheduleSheet,
-                  icon: const Icon(Icons.mic, size: 17, color: Color(0xFFDC2626)),
-                  label: const Text('Nói nhập lịch', style: TextStyle(fontSize: 12)),
+                ),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: OutlinedButton.icon(
+                    onPressed: _openPasteScheduleAiSheet,
+                    icon: const Icon(Icons.paste_outlined, size: 17),
+                    label: const Text('Dán lịch tuần AI', style: TextStyle(fontSize: 12.5)),
+                  ),
                 ),
               ],
             ),
