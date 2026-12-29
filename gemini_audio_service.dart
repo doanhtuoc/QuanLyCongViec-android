@@ -689,8 +689,7 @@ Quy tắc:
           throw Exception('Gemini AI không trả về kết quả.');
         }
         final parts = (candidates.first['content']?['parts'] as List<dynamic>?) ?? [];
-        final txt = parts.map((p) => (p['text'] ?? '').toString()).join('
-').trim();
+        final txt = parts.map((p) => (p['text'] ?? '').toString()).join('\n').trim();
         if (attempt > 0 && onModelFallback != null) {
           onModelFallback(activeModel);
         }
