@@ -123,13 +123,14 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
-  Future<void> _openScheduleScreen({bool openVoice = false}) async {
+  Future<void> _openScheduleScreen({bool openVoice = false, bool openAdd = false}) async {
     await Navigator.push(
       context,
       MaterialPageRoute(
         builder: (_) => ScheduleScreen(
           service: widget.service,
           openVoiceOnStart: openVoice,
+          openAddOnStart: openAdd,
         ),
       ),
     );
@@ -516,6 +517,73 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openUnifiedAddSheet() async {
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                'Thêm mới',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.bold),
+              ),
+              const SizedBox(height: 10),
+              ListTile(
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                tileColor: const Color(0xFFEFF6FF),
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFF1D4ED8),
+                  child: Icon(Icons.checklist_rounded, color: Colors.white),
+                ),
+                title: const Text('Thêm Công việc', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: const Text('Tạo nhiệm vụ, nhóm việc, hạn hoàn thành & bước nhỏ', style: TextStyle(fontSize: 12)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openTask(null);
+                },
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                tileColor: const Color(0xFFF5F3FF),
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFF7C3AED),
+                  child: Icon(Icons.calendar_month_rounded, color: Colors.white),
+                ),
+                title: const Text('Thêm Lịch công tác / Họp', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: const Text('Tạo lịch họp, địa điểm, chủ trì & nhắc lịch tự động', style: TextStyle(fontSize: 12)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openScheduleScreen(openAdd: true);
+                },
+              ),
+              const SizedBox(height: 8),
+              ListTile(
+                shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+                tileColor: const Color(0xFFF0FDF4),
+                leading: const CircleAvatar(
+                  backgroundColor: Color(0xFF15803D),
+                  child: Icon(Icons.note_add_rounded, color: Colors.white),
+                ),
+                title: const Text('Thêm Ghi chú / Nhật ký', style: TextStyle(fontWeight: FontWeight.w600)),
+                subtitle: const Text('Ghi chép nhật ký ngày, biên bản họp hoặc ý tưởng', style: TextStyle(fontSize: 12)),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openNoteEditor();
+                },
+              ),
+            ],
           ),
         ),
       ),
@@ -1005,6 +1073,18 @@ class _HomeScreenState extends State<HomeScreen> {
         title: Text(titles[_tabIndex]),
         actions: [
           IconButton(
+            icon: Container(
+              padding: const EdgeInsets.all(5),
+              decoration: const BoxDecoration(
+                color: Color(0xFFDC2626),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(Icons.mic, color: Colors.white, size: 18),
+            ),
+            tooltip: 'Ghi âm chung (AI → Việc / Lịch / Nhật ký)',
+            onPressed: () => _openVoiceJournal(),
+          ),
+          IconButton(
             icon: const Icon(Icons.calendar_month_outlined),
             tooltip: 'Lịch công tác & họp',
             onPressed: () => _openScheduleScreen(),
@@ -1063,19 +1143,13 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ],
       ),
-      floatingActionButton: _tabIndex == 1
+      floatingActionButton: _tabIndex < 3
           ? FloatingActionButton.extended(
-              onPressed: () => _openTask(null),
+              onPressed: _openUnifiedAddSheet,
               icon: const Icon(Icons.add),
-              label: const Text('Thêm việc'),
+              label: const Text('Thêm mới'),
             )
-          : (_tabIndex == 2
-              ? FloatingActionButton.extended(
-                  onPressed: () => _openNoteEditor(),
-                  icon: const Icon(Icons.note_add_outlined),
-                  label: const Text('Ghi chú'),
-                )
-              : null),
+          : null,
       bottomNavigationBar: NavigationBar(
         selectedIndex: _tabIndex,
         onDestinationSelected: (i) => setState(() => _tabIndex = i),
