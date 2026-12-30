@@ -12,11 +12,13 @@ import 'voice_journal_sheet.dart';
 class ScheduleScreen extends StatefulWidget {
   final SupabaseService service;
   final bool openVoiceOnStart;
+  final bool openAddOnStart;
 
   const ScheduleScreen({
     super.key,
     required this.service,
     this.openVoiceOnStart = false,
+    this.openAddOnStart = false,
   });
 
   @override
@@ -40,6 +42,10 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     if (widget.openVoiceOnStart) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _openVoiceScheduleSheet();
+      });
+    } else if (widget.openAddOnStart) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _openEditor();
       });
     }
   }
