@@ -74,7 +74,12 @@ class SupabaseService extends ChangeNotifier {
               .where((m) => m.id.isNotEmpty && !isDeprecatedGeminiModel(m.id))
               .toList();
         }
-      } catch (_) {}
+      } catch (e) {
+        final msg = e.toString();
+        if (!msg.contains('404') && !msg.contains('PGRST205') && !msg.contains('does not exist')) {
+          lastError = 'Lỗi tải Lịch công tác: $msg';
+        }
+      }
     }
     if (cachedGeminiModels.isEmpty) {
       cachedGeminiModels = List<GeminiModelInfo>.from(kGeminiModelCatalog);

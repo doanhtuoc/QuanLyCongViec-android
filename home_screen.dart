@@ -1367,52 +1367,85 @@ class _HomeScreenState extends State<HomeScreen> {
     final groups = ['Tất cả', ...s.allGroups];
     if (!groups.contains(_selectedGroup)) _selectedGroup = 'Tất cả';
 
+    bool subMatchesTime(SubtaskItem b) {
+      if (_taskTimeMode == 'all') return true;
+      return matchesTimeFilter(
+        b.hanHoanThanh,
+        mode: _taskTimeMode,
+        dayIso: _taskDayIso,
+        year: _taskYear,
+        month: _taskMonth,
+        quarter: _taskQuarter,
+      );
+    }
+
+    bool subMatchesChip(SubtaskItem b) {
+      if (_taskChip == 'all') return true;
+      if (_taskChip == 'overdue') {
+        final bd = daysUntilDeadline(b.hanHoanThanh);
+        return !b.daXong && bd != null && bd < 0;
+      }
+      if (_taskChip == 'today') {
+        return !b.daXong && daysUntilDeadline(b.hanHoanThanh) == 0;
+      }
+      if (_taskChip == 'next_3') {
+        final bd = daysUntilDeadline(b.hanHoanThanh);
+        return !b.daXong && bd != null && bd > 0 && bd <= 3;
+      }
+      if (_taskChip == 'done') return b.daXong;
+      if (_taskChip == 'active') return !b.daXong;
+      return true;
+    }
+
+    bool subMatchesKeyword(SubtaskItem b) {
+      if (kw.isEmpty) return true;
+      return removeDiacritics('${b.tieuDe} ${b.ghiChu}').contains(kw);
+    }
+
+    bool subMatchesAll(SubtaskItem b) => subMatchesTime(b) && subMatchesChip(b) && subMatchesKeyword(b);
+
+    final hasActiveTaskFilter = _taskChip != 'all' || _taskTimeMode != 'all' || kw.isNotEmpty;
+
     final filtered = s.tasks.where((t) {
       if (_selectedGroup != 'Tất cả' && t.nhomCongViec != _selectedGroup) return false;
-      if (_taskTimeMode != 'all') {
-        final refDate = t.hanHoanThanh.trim().isNotEmpty ? t.hanHoanThanh : t.ngayBatDau;
-        if (!matchesTimeFilter(
-          refDate,
-          mode: _taskTimeMode,
-          dayIso: _taskDayIso,
-          year: _taskYear,
-          month: _taskMonth,
-          quarter: _taskQuarter,
-        )) {
-          return false;
-        }
-      }
       final subs = s.subtasksFor(t.id);
+
+      // 1. Kiểm tra điều kiện thời gian (khớp công việc chính HOẶC bất kỳ bước nhỏ nào)
+      final refDate = t.hanHoanThanh.trim().isNotEmpty ? t.hanHoanThanh : t.ngayBatDau;
+      final taskTimeOk = _taskTimeMode == 'all' ||
+          matchesTimeFilter(
+            refDate,
+            mode: _taskTimeMode,
+            dayIso: _taskDayIso,
+            year: _taskYear,
+            month: _taskMonth,
+            quarter: _taskQuarter,
+          );
+      final anySubTimeOk = _taskTimeMode == 'all' || subs.any(subMatchesTime);
+      if (!taskTimeOk && !anySubTimeOk) return false;
+
+      // 2. Kiểm tra điều kiện trạng thái / hạn (khớp công việc chính HOẶC bước nhỏ)
+      bool taskChipOk = true;
       if (_taskChip == 'overdue') {
         final td = daysUntilDeadline(t.hanHoanThanh);
-        final taskHit = t.trangThai != 'Hoàn thành' && td != null && td < 0;
-        final subHit = subs.any((b) {
-          final bd = daysUntilDeadline(b.hanHoanThanh);
-          return !b.daXong && bd != null && bd < 0;
-        });
-        if (!taskHit && !subHit) return false;
+        taskChipOk = t.trangThai != 'Hoàn thành' && td != null && td < 0;
       } else if (_taskChip == 'today') {
-        final td = daysUntilDeadline(t.hanHoanThanh);
-        final taskHit = t.trangThai != 'Hoàn thành' && td == 0;
-        final subHit = subs.any((b) => !b.daXong && daysUntilDeadline(b.hanHoanThanh) == 0);
-        if (!taskHit && !subHit) return false;
+        taskChipOk = t.trangThai != 'Hoàn thành' && daysUntilDeadline(t.hanHoanThanh) == 0;
       } else if (_taskChip == 'next_3') {
         final td = daysUntilDeadline(t.hanHoanThanh);
-        final taskHit = t.trangThai != 'Hoàn thành' && td != null && td > 0 && td <= 3;
-        final subHit = subs.any((b) {
-          final bd = daysUntilDeadline(b.hanHoanThanh);
-          return !b.daXong && bd != null && bd > 0 && bd <= 3;
-        });
-        if (!taskHit && !subHit) return false;
+        taskChipOk = t.trangThai != 'Hoàn thành' && td != null && td > 0 && td <= 3;
       } else if (_taskChip == 'done') {
-        if (t.trangThai != 'Hoàn thành') return false;
+        taskChipOk = t.trangThai == 'Hoàn thành';
       } else if (_taskChip == 'active') {
-        if (t.trangThai == 'Hoàn thành') return false;
+        taskChipOk = t.trangThai != 'Hoàn thành';
       }
+      final anySubChipAndTimeOk = subs.any((b) => subMatchesTime(b) && subMatchesChip(b));
+      if (!(taskTimeOk && taskChipOk) && !anySubChipAndTimeOk) return false;
 
+      // 3. Kiểm tra từ khóa tìm kiếm (khớp công việc chính HOẶC bước nhỏ)
       if (kw.isNotEmpty) {
         final hay = removeDiacritics(
-          '${t.tenNhiemVu} ${t.nhomCongViec} ${t.maViec} ${t.sanPhamYeuCau} ${t.donViGiao} ${subs.map((b) => b.tieuDe).join(' ')}',
+          '${t.tenNhiemVu} ${t.nhomCongViec} ${t.maViec} ${t.sanPhamYeuCau} ${t.donViGiao} ${subs.map((b) => '${b.tieuDe} ${b.ghiChu}').join(' ')}',
         );
         if (!hay.contains(kw)) return false;
       }
@@ -1603,6 +1636,68 @@ class _HomeScreenState extends State<HomeScreen> {
                                   '${t.trangThai} • ${t.vaiTro} • ${t.mucUuTien}${subs.isNotEmpty ? ' • Bước nhỏ: $doneSubs/${subs.length}' : ''}',
                                   style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
                                 ),
+                                if (hasActiveTaskFilter && subs.any(subMatchesAll)) ...[
+                                  const SizedBox(height: 8),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFFF8FAFC),
+                                      borderRadius: BorderRadius.circular(8),
+                                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        const Text(
+                                          'Bước nhỏ khớp bộ lọc:',
+                                          style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: Color(0xFF1E3A8A)),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        for (final b in subs.where(subMatchesAll).take(5))
+                                          InkWell(
+                                            onTap: () => _openTask(t, initialSubtaskId: b.id),
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(vertical: 2),
+                                              child: Row(
+                                                children: [
+                                                  Icon(
+                                                    b.daXong ? Icons.check_circle : Icons.radio_button_unchecked,
+                                                    size: 14,
+                                                    color: b.daXong ? const Color(0xFF16A34A) : const Color(0xFF2563EB),
+                                                  ),
+                                                  const SizedBox(width: 6),
+                                                  Expanded(
+                                                    child: Text(
+                                                      b.tieuDe,
+                                                      style: TextStyle(
+                                                        fontSize: 12,
+                                                        decoration: b.daXong ? TextDecoration.lineThrough : null,
+                                                      ),
+                                                      maxLines: 1,
+                                                      overflow: TextOverflow.ellipsis,
+                                                    ),
+                                                  ),
+                                                  if (b.hanHoanThanh.trim().isNotEmpty) ...[
+                                                    const SizedBox(width: 6),
+                                                    Text(
+                                                      formatDateVn(b.hanHoanThanh),
+                                                      style: TextStyle(
+                                                        fontSize: 11,
+                                                        fontWeight: FontWeight.w600,
+                                                        color: (!b.daXong && (daysUntilDeadline(b.hanHoanThanh) ?? 0) < 0)
+                                                            ? const Color(0xFFDC2626)
+                                                            : const Color(0xFF475569),
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                               ],
                             ),
                           ),

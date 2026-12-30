@@ -25,7 +25,7 @@ class ScheduleScreen extends StatefulWidget {
 
 class _ScheduleScreenState extends State<ScheduleScreen> {
   final TextEditingController _searchCtrl = TextEditingController();
-  String _quickScope = 'week'; // 'week' | 'month' | 'all' | 'custom'
+  String _quickScope = 'all'; // 'week' | 'month' | 'all' | 'custom'
   String _timeMode = 'all'; // 'all' | 'day' | 'month' | 'quarter' | 'year'
   String _filterDayIso = todayIso();
   int _filterYear = DateTime.now().year;
@@ -843,7 +843,7 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
-                  for (final item in const [('week', 'Tuần này'), ('month', 'Tháng này'), ('all', 'Tất cả')])
+                  for (final item in const [('all', 'Tất cả'), ('week', 'Tuần này'), ('month', 'Tháng này')])
                     Padding(
                       padding: const EdgeInsets.only(right: 6),
                       child: ChoiceChip(
