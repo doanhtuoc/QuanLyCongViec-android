@@ -2255,10 +2255,10 @@ class _HomeScreenState extends State<HomeScreen> {
                 onTap: () async {
                   await NotificationService.instance.ensurePermissions();
                   await s.rescheduleNotifications();
-                  final items = await NotificationService.instance.getPendingSummaries();
-                  final err = NotificationService.instance.lastError;
                   await NotificationService.instance.scheduleTestIn30Seconds();
                   await NotificationService.instance.showTestNotification(payload: 'review');
+                  final items = await NotificationService.instance.getPendingSummaries();
+                  final err = NotificationService.instance.lastError;
                   if (context.mounted) {
                     showDialog<void>(
                       context: context,
@@ -2267,15 +2267,12 @@ class _HomeScreenState extends State<HomeScreen> {
                         content: SingleChildScrollView(
                           child: Text(
                             [
-                              if (err != null && err.isNotEmpty) '⚠️ $err
-',
+                              if (err != null && err.isNotEmpty) '⚠️ $err\n',
                               if (items.isEmpty)
                                 'Chưa có lịch nhắc nào trong hàng đợi (kiểm tra quyền Thông báo & Báo thức chính xác trong Cài đặt điện thoại).'
                               else
-                                items.take(12).map((x) => '• $x').join('
-'),
-                            ].join('
-'),
+                                items.take(12).map((x) => '• $x').join('\n'),
+                            ].join('\n'),
                             style: const TextStyle(fontSize: 13),
                           ),
                         ),
