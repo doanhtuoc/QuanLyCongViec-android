@@ -10,10 +10,21 @@ class NotificationService {
 
   final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
   final StreamController<String> _tapController = StreamController<String>.broadcast();
+  final Set<String> _firedCatchupKeys = <String>{};
 
   bool _initialized = false;
   bool _rescheduling = false;
+  bool _rerunRequested = false;
   String? _pendingPayload;
+  String? lastError;
+
+  // Lưu tham số mới nhất nếu có yêu cầu reschedule chen ngang
+  List<TaskItem> _lastTasks = const [];
+  List<SubtaskItem> _lastSubtasks = const [];
+  List<ScheduleItem> _lastSchedules = const [];
+  bool _lastEnabled = true;
+  bool _lastDailyReviewEnabled = true;
+  String _lastDailyReviewTime = '07:30';
 
   Stream<String> get onNotificationTap => _tapController.stream;
 
@@ -75,7 +86,8 @@ class NotificationService {
         }
       }
       _initialized = true;
-    } catch (_) {
+    } catch (e) {
+      lastError = 'Lỗi khởi tạo thông báo: $e';
       _initialized = false;
     }
   }
@@ -103,6 +115,17 @@ class NotificationService {
     }
   }
 
+  Future<List<String>> getPendingSummaries() async {
+    await init();
+    if (!_initialized) return [];
+    try {
+      final list = await _plugin.pendingNotificationRequests();
+      return list.map((r) => '${r.title ?? '(Không tiêu đề)'}: ${r.body ?? ''}').toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
   Future<void> showTestNotification({String payload = 'review'}) async {
     await ensurePermissions();
     if (!_initialized) return;
@@ -115,6 +138,21 @@ class NotificationService {
     );
   }
 
+  /// Hẹn 1 thông báo thử sau 30 giây bằng đúng cơ chế zonedSchedule để kiểm chứng báo thức nền.
+  Future<void> scheduleTestIn30Seconds() async {
+    await ensurePermissions();
+    if (!_initialized) return;
+    final when = tz.TZDateTime.now(tz.local).add(const Duration(seconds: 30));
+    await _scheduleSafe(
+      id: 999998,
+      when: when,
+      title: '⏰ Thử hẹn giờ lịch họp (sau 30 giây)',
+      body: 'Nếu thấy thông báo này nghĩa là báo thức lịch họp trên điện thoại đã chạy chuẩn!',
+      details: const NotificationDetails(android: _meetingChannel),
+      payload: 'schedule',
+    );
+  }
+
   Future<void> rescheduleAll({
     required List<TaskItem> tasks,
     required List<SubtaskItem> subtasks,
@@ -123,155 +161,202 @@ class NotificationService {
     bool dailyReviewEnabled = true,
     String dailyReviewTime = '07:30',
   }) async {
-    if (_rescheduling) return;
+    _lastTasks = List<TaskItem>.from(tasks);
+    _lastSubtasks = List<SubtaskItem>.from(subtasks);
+    _lastSchedules = List<ScheduleItem>.from(schedules);
+    _lastEnabled = enabled;
+    _lastDailyReviewEnabled = dailyReviewEnabled;
+    _lastDailyReviewTime = dailyReviewTime;
+
+    if (_rescheduling) {
+      _rerunRequested = true;
+      return;
+    }
     _rescheduling = true;
     try {
-      await init();
-      if (!_initialized) return;
-      try {
-        await _plugin.cancelAll();
-      } catch (_) {
-        return;
-      }
-      if (!enabled) return;
+      do {
+        _rerunRequested = false;
+        await _doReschedule(
+          tasks: _lastTasks,
+          subtasks: _lastSubtasks,
+          schedules: _lastSchedules,
+          enabled: _lastEnabled,
+          dailyReviewEnabled: _lastDailyReviewEnabled,
+          dailyReviewTime: _lastDailyReviewTime,
+        );
+      } while (_rerunRequested);
+    } finally {
+      _rescheduling = false;
+    }
+  }
 
-      final now = tz.TZDateTime.now(tz.local);
-      final horizon = now.add(const Duration(days: 30));
-      int nextId = 1000;
+  Future<void> _doReschedule({
+    required List<TaskItem> tasks,
+    required List<SubtaskItem> subtasks,
+    required List<ScheduleItem> schedules,
+    required bool enabled,
+    required bool dailyReviewEnabled,
+    required String dailyReviewTime,
+  }) async {
+    lastError = null;
+    await init();
+    if (!_initialized) return;
+    try {
+      await _plugin.cancelAll();
+    } catch (e) {
+      lastError = 'Không thể làm mới lịch nhắc: $e';
+      return;
+    }
+    if (!enabled) return;
 
-      // 1. Nhắc Lịch công tác & họp (trước giờ họp theo thiết lập + đúng giờ bắt đầu)
-      for (final sc in schedules) {
-        if (sc.isDeleted || sc.trangThai != 'Sắp diễn ra') continue;
-        final start = _parseLocalDateTime(sc.ngay, sc.gioBatDau);
-        if (start == null || start.isAfter(horizon)) continue;
+    final now = tz.TZDateTime.now(tz.local);
+    final horizon = now.add(const Duration(days: 30));
+    int nextId = 1000;
 
-        final loc = sc.diaDiem.trim().isNotEmpty ? ' • ${sc.diaDiem.trim()}' : '';
-        if (sc.nhacTruocPhut > 0) {
-          final pre = start.subtract(Duration(minutes: sc.nhacTruocPhut));
-          if (pre.isAfter(now)) {
-            await _scheduleSafe(
-              id: nextId++,
-              when: pre,
-              title: '⏰ Sắp đến giờ ${sc.loai} (${sc.nhacTruocPhut} phút nữa)',
-              body: '${sc.gioBatDau} — ${sc.tieuDe}$loc',
-              details: const NotificationDetails(android: _meetingChannel),
+    // 1. Nhắc Lịch công tác & họp (trước giờ họp theo thiết lập + đúng giờ bắt đầu)
+    for (final sc in schedules) {
+      if (sc.isDeleted || sc.trangThai != 'Sắp diễn ra') continue;
+      final start = _parseLocalDateTime(sc.ngay, sc.gioBatDau);
+      if (start == null || start.isAfter(horizon)) continue;
+
+      final loc = sc.diaDiem.trim().isNotEmpty ? ' • ${sc.diaDiem.trim()}' : '';
+      if (sc.nhacTruocPhut > 0) {
+        final pre = start.subtract(Duration(minutes: sc.nhacTruocPhut));
+        if (pre.isAfter(now)) {
+          await _scheduleSafe(
+            id: nextId++,
+            when: pre,
+            title: '⏰ Sắp đến giờ ${sc.loai} (${sc.nhacTruocPhut} phút nữa)',
+            body: '${sc.gioBatDau} — ${sc.tieuDe}$loc',
+            details: const NotificationDetails(android: _meetingChannel),
+            payload: 'schedule',
+          );
+        } else if (start.isAfter(now)) {
+          // Đã nằm trong khung nhắc trước (VD: tạo lịch còn 5 phút nữa họp nhưng nhắc trước 15 phút) -> nhắc ngay giống Windows
+          final minsLeft = start.difference(now).inMinutes.clamp(1, sc.nhacTruocPhut);
+          final catchupKey = '${sc.id}_${sc.ngay}_${sc.gioBatDau}_${sc.nhacTruocPhut}';
+          if (!_firedCatchupKeys.contains(catchupKey)) {
+            _firedCatchupKeys.add(catchupKey);
+            await _plugin.show(
+              nextId++,
+              '⏰ Sắp đến giờ ${sc.loai} (còn $minsLeft phút)',
+              '${sc.gioBatDau} — ${sc.tieuDe}$loc',
+              const NotificationDetails(android: _meetingChannel),
               payload: 'schedule',
             );
           }
         }
-        if (start.isAfter(now)) {
-          await _scheduleSafe(
-            id: nextId++,
-            when: start,
-            title: '🔔 Đến giờ ${sc.loai}: ${sc.gioBatDau}',
-            body: '${sc.tieuDe}$loc',
-            details: const NotificationDetails(android: _meetingChannel),
-            payload: 'schedule',
-          );
-        }
       }
-
-      // 2. Nhắc Công việc có giờ hạn (trước 1 giờ & đúng giờ hạn)
-      for (final t in tasks) {
-        if (t.isDeleted || t.trangThai == 'Hoàn thành') continue;
-        if (t.hanHoanThanh.trim().isEmpty || t.gioHan.trim().isEmpty) continue;
-        final due = _parseLocalDateTime(t.hanHoanThanh, t.gioHan);
-        if (due == null || due.isAfter(horizon)) continue;
-
-        final pre1h = due.subtract(const Duration(hours: 1));
-        if (pre1h.isAfter(now)) {
-          await _scheduleSafe(
-            id: nextId++,
-            when: pre1h,
-            title: '⏳ Công việc sắp đến hạn (còn 1 giờ)',
-            body: '${t.tenNhiemVu} — Hạn ${t.gioHan}',
-            details: const NotificationDetails(android: _taskChannel),
-            payload: 'review',
-          );
-        }
-        if (due.isAfter(now)) {
-          await _scheduleSafe(
-            id: nextId++,
-            when: due,
-            title: '⚠️ Đến hạn công việc (${t.gioHan})',
-            body: t.tenNhiemVu,
-            details: const NotificationDetails(android: _taskChannel),
-            payload: 'review',
-          );
-        }
-      }
-
-      // 3. Thông báo Rà soát công việc hằng ngày theo giờ định sẵn (lặp lại mỗi ngày, bấm vào mở Rà soát)
-      if (dailyReviewEnabled) {
-        int rHour = 7;
-        int rMin = 30;
-        final tp = dailyReviewTime.trim().split(':');
-        if (tp.length >= 2) {
-          final h = int.tryParse(tp[0]);
-          final m = int.tryParse(tp[1]);
-          if (h != null && m != null && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
-            rHour = h;
-            rMin = m;
-          }
-        }
-
-        int overdue = 0;
-        int dueToday = 0;
-        int next3 = 0;
-        for (final t in tasks) {
-          if (t.isDeleted || t.trangThai == 'Hoàn thành') continue;
-          final d = daysUntilDeadline(t.hanHoanThanh);
-          if (d == null) continue;
-          if (d < 0) {
-            overdue++;
-          } else if (d == 0) {
-            dueToday++;
-          } else if (d <= 3) {
-            next3++;
-          }
-        }
-        for (final b in subtasks) {
-          if (b.isDeleted || b.daXong || b.trangThai == 'Hoàn thành') continue;
-          final d = daysUntilDeadline(b.hanHoanThanh);
-          if (d == null) continue;
-          if (d < 0) {
-            overdue++;
-          } else if (d == 0) {
-            dueToday++;
-          } else if (d <= 3) {
-            next3++;
-          }
-        }
-        final todayMeetings = schedules
-            .where((s) => !s.isDeleted && s.trangThai == 'Sắp diễn ra' && s.ngay == todayIso())
-            .length;
-
-        var dailyAt = tz.TZDateTime(tz.local, now.year, now.month, now.day, rHour, rMin);
-        if (!dailyAt.isAfter(now)) {
-          dailyAt = dailyAt.add(const Duration(days: 1));
-        }
-
-        final parts = <String>[];
-        if (overdue > 0) parts.add('Quá hạn: $overdue');
-        if (dueToday > 0) parts.add('Hôm nay: $dueToday');
-        if (next3 > 0) parts.add('3 ngày tới: $next3');
-        if (todayMeetings > 0) parts.add('Lịch họp: $todayMeetings');
-        final body = parts.isNotEmpty
-            ? '${parts.join(' • ')} — Bấm để mở Rà soát công việc'
-            : 'Chưa có việc quá hạn • Bấm để xem Rà soát công việc trong ngày';
-
+      if (start.isAfter(now)) {
         await _scheduleSafe(
-          id: 900,
-          when: dailyAt,
-          title: '📋 Rà soát công việc & lịch trong ngày',
-          body: body,
-          details: const NotificationDetails(android: _taskChannel),
-          payload: 'review',
-          matchDateTimeComponents: DateTimeComponents.time,
+          id: nextId++,
+          when: start,
+          title: '🔔 Đến giờ ${sc.loai}: ${sc.gioBatDau}',
+          body: '${sc.tieuDe}$loc',
+          details: const NotificationDetails(android: _meetingChannel),
+          payload: 'schedule',
         );
       }
-    } finally {
-      _rescheduling = false;
+    }
+
+    // 2. Nhắc Công việc có giờ hạn (trước 1 giờ & đúng giờ hạn)
+    for (final t in tasks) {
+      if (t.isDeleted || t.trangThai == 'Hoàn thành') continue;
+      if (t.hanHoanThanh.trim().isEmpty || t.gioHan.trim().isEmpty) continue;
+      final due = _parseLocalDateTime(t.hanHoanThanh, t.gioHan);
+      if (due == null || due.isAfter(horizon)) continue;
+
+      final pre1h = due.subtract(const Duration(hours: 1));
+      if (pre1h.isAfter(now)) {
+        await _scheduleSafe(
+          id: nextId++,
+          when: pre1h,
+          title: '⏳ Công việc sắp đến hạn (còn 1 giờ)',
+          body: '${t.tenNhiemVu} — Hạn ${t.gioHan}',
+          details: const NotificationDetails(android: _taskChannel),
+          payload: 'review',
+        );
+      }
+      if (due.isAfter(now)) {
+        await _scheduleSafe(
+          id: nextId++,
+          when: due,
+          title: '⚠️ Đến hạn công việc (${t.gioHan})',
+          body: t.tenNhiemVu,
+          details: const NotificationDetails(android: _taskChannel),
+          payload: 'review',
+        );
+      }
+    }
+
+    // 3. Thông báo Rà soát công việc hằng ngày theo giờ định sẵn (lặp lại mỗi ngày, bấm vào mở Rà soát)
+    if (dailyReviewEnabled) {
+      int rHour = 7;
+      int rMin = 30;
+      final tp = dailyReviewTime.trim().split(':');
+      if (tp.length >= 2) {
+        final h = int.tryParse(tp[0]);
+        final m = int.tryParse(tp[1]);
+        if (h != null && m != null && h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+          rHour = h;
+          rMin = m;
+        }
+      }
+
+      int overdue = 0;
+      int dueToday = 0;
+      int next3 = 0;
+      for (final t in tasks) {
+        if (t.isDeleted || t.trangThai == 'Hoàn thành') continue;
+        final d = daysUntilDeadline(t.hanHoanThanh);
+        if (d == null) continue;
+        if (d < 0) {
+          overdue++;
+        } else if (d == 0) {
+          dueToday++;
+        } else if (d <= 3) {
+          next3++;
+        }
+      }
+      for (final b in subtasks) {
+        if (b.isDeleted || b.daXong || b.trangThai == 'Hoàn thành') continue;
+        final d = daysUntilDeadline(b.hanHoanThanh);
+        if (d == null) continue;
+        if (d < 0) {
+          overdue++;
+        } else if (d == 0) {
+          dueToday++;
+        } else if (d <= 3) {
+          next3++;
+        }
+      }
+      final todayMeetings = schedules
+          .where((s) => !s.isDeleted && s.trangThai == 'Sắp diễn ra' && s.ngay == todayIso())
+          .length;
+
+      var dailyAt = tz.TZDateTime(tz.local, now.year, now.month, now.day, rHour, rMin);
+      if (!dailyAt.isAfter(now)) {
+        dailyAt = dailyAt.add(const Duration(days: 1));
+      }
+
+      final parts = <String>[];
+      if (overdue > 0) parts.add('Quá hạn: $overdue');
+      if (dueToday > 0) parts.add('Hôm nay: $dueToday');
+      if (next3 > 0) parts.add('3 ngày tới: $next3');
+      if (todayMeetings > 0) parts.add('Lịch họp: $todayMeetings');
+      final body = parts.isNotEmpty
+          ? '${parts.join(' • ')} — Bấm để mở Rà soát công việc'
+          : 'Chưa có việc quá hạn • Bấm để xem Rà soát công việc trong ngày';
+
+      await _scheduleSafe(
+        id: 900,
+        when: dailyAt,
+        title: '📋 Rà soát công việc & lịch trong ngày',
+        body: body,
+        details: const NotificationDetails(android: _taskChannel),
+        payload: 'review',
+        matchDateTimeComponents: DateTimeComponents.time,
+      );
     }
   }
 
@@ -304,6 +389,7 @@ class NotificationService {
     String? payload,
     DateTimeComponents? matchDateTimeComponents,
   }) async {
+    Object? lastExc;
     for (final mode in const [
       AndroidScheduleMode.alarmClock,
       AndroidScheduleMode.exactAllowWhileIdle,
@@ -322,9 +408,12 @@ class NotificationService {
           matchDateTimeComponents: matchDateTimeComponents,
         );
         return;
-      } catch (_) {
-        // Thử chế độ dự phòng tiếp theo nếu máy giới hạn quyền báo thức chính xác
+      } catch (e) {
+        lastExc = e;
       }
+    }
+    if (lastExc != null) {
+      lastError = 'Không đặt được lịch nhắc: $lastExc';
     }
   }
 }

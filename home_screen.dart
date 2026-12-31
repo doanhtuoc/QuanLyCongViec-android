@@ -2255,11 +2255,37 @@ class _HomeScreenState extends State<HomeScreen> {
                 onTap: () async {
                   await NotificationService.instance.ensurePermissions();
                   await s.rescheduleNotifications();
-                  final cnt = await NotificationService.instance.getPendingCount();
+                  final items = await NotificationService.instance.getPendingSummaries();
+                  final err = NotificationService.instance.lastError;
+                  await NotificationService.instance.scheduleTestIn30Seconds();
                   await NotificationService.instance.showTestNotification(payload: 'review');
                   if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text('Đã gửi thông báo thử • Hiện có $cnt lịch nhắc đang chờ trong hệ thống.')),
+                    showDialog<void>(
+                      context: context,
+                      builder: (dCtx) => AlertDialog(
+                        title: Text('Lịch nhắc đang chờ (${items.length})'),
+                        content: SingleChildScrollView(
+                          child: Text(
+                            [
+                              if (err != null && err.isNotEmpty) '⚠️ $err
+',
+                              if (items.isEmpty)
+                                'Chưa có lịch nhắc nào trong hàng đợi (kiểm tra quyền Thông báo & Báo thức chính xác trong Cài đặt điện thoại).'
+                              else
+                                items.take(12).map((x) => '• $x').join('
+'),
+                            ].join('
+'),
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(dCtx),
+                            child: const Text('Đóng'),
+                          ),
+                        ],
+                      ),
                     );
                   }
                 },
