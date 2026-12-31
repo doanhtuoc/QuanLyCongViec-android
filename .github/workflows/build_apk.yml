@@ -150,7 +150,18 @@ jobs:
           mf.write_text(txt, encoding="utf-8")
           print("Updated AndroidManifest.xml OK")
 
-          # 2. Enable coreLibraryDesugaring for flutter_local_notifications
+          # 2. Enable coreLibraryDesugaring + disable R8 stripping of ScheduledNotificationReceiver/Gson
+          proguard = Path("android/app/proguard-rules.pro")
+          proguard.write_text(
+              "\n".join([
+                  "-keep class com.dexterous.flutterlocalnotifications.** { *; }",
+                  "-keep class com.google.gson.** { *; }",
+                  "-keepattributes Signature",
+                  "-keepattributes *Annotation*",
+              ]) + "\n",
+              encoding="utf-8",
+          )
+
           kts = Path("android/app/build.gradle.kts")
           grv = Path("android/app/build.gradle")
           if kts.exists():
@@ -161,10 +172,16 @@ jobs:
                       "compileOptions {\n        isCoreLibraryDesugaringEnabled = true",
                       1,
                   )
+              if "isMinifyEnabled" not in g and 'getByName("release") {' in g:
+                  g = g.replace(
+                      'getByName("release") {',
+                      'getByName("release") {\n            isMinifyEnabled = false\n            isShrinkResources = false',
+                      1,
+                  )
               if "desugar_jdk_libs" not in g:
                   g = g.rstrip() + '\n\ndependencies {\n    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")\n}\n'
               kts.write_text(g, encoding="utf-8")
-              print("Patched build.gradle.kts with coreLibraryDesugaring OK")
+              print("Patched build.gradle.kts (desugaring + no R8 strip) OK")
           elif grv.exists():
               g = grv.read_text(encoding="utf-8")
               if "coreLibraryDesugaringEnabled" not in g:
@@ -173,10 +190,16 @@ jobs:
                       "compileOptions {\n        coreLibraryDesugaringEnabled true",
                       1,
                   )
+              if "minifyEnabled" not in g and "release {" in g:
+                  g = g.replace(
+                      "release {",
+                      "release {\n            minifyEnabled false\n            shrinkResources false",
+                      1,
+                  )
               if "desugar_jdk_libs" not in g:
                   g = g.rstrip() + '\n\ndependencies {\n    coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"\n}\n'
               grv.write_text(g, encoding="utf-8")
-              print("Patched build.gradle with coreLibraryDesugaring OK")
+              print("Patched build.gradle (desugaring + no R8 strip) OK")
           PY
 
       - name: Install packages & generate app icons
