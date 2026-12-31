@@ -22,6 +22,7 @@ class _HomeScreenState extends State<HomeScreen> {
   int _tabIndex = 0;
   String _reviewBucket = 'all';
   String _taskChip = 'all';
+  bool _hideCompletedTasks = false;
   String _selectedGroup = 'Tất cả';
   // Bộ lọc thời gian cho Công việc (Ngày / Tháng / Quý / Năm)
   String _taskTimeMode = 'all';
@@ -47,6 +48,7 @@ class _HomeScreenState extends State<HomeScreen> {
   StreamSubscription<PlayerState>? _playerStateSub;
   StreamSubscription<Duration>? _playerPosSub;
   StreamSubscription<Duration>? _playerDurSub;
+  StreamSubscription<String>? _notifTapSub;
 
   final TextEditingController _searchCtrl = TextEditingController();
   final TextEditingController _noteSearchCtrl = TextEditingController();
@@ -69,6 +71,30 @@ class _HomeScreenState extends State<HomeScreen> {
     _playerDurSub = _audioPlayer.onDurationChanged.listen((dur) {
       if (mounted) setState(() => _audioDur = dur);
     });
+    _notifTapSub = NotificationService.instance.onNotificationTap.listen(_handleNotificationPayload);
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await NotificationService.instance.ensurePermissions();
+      if (widget.service.notificationsEnabled) {
+        await widget.service.rescheduleNotifications();
+      }
+      final pending = NotificationService.instance.consumePendingPayload();
+      if (pending != null && mounted) {
+        _handleNotificationPayload(pending);
+      }
+    });
+  }
+
+  void _handleNotificationPayload(String payload) {
+    if (!mounted) return;
+    if (payload == 'schedule') {
+      _openScheduleScreen();
+    } else {
+      setState(() {
+        _tabIndex = 0;
+        _reviewBucket = 'all';
+      });
+      widget.service.syncAll();
+    }
   }
 
   @override
@@ -76,6 +102,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _playerStateSub?.cancel();
     _playerPosSub?.cancel();
     _playerDurSub?.cancel();
+    _notifTapSub?.cancel();
     _audioPlayer.dispose();
     _searchCtrl.dispose();
     _noteSearchCtrl.dispose();
@@ -1480,7 +1507,10 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final hasActiveTaskFilter = _taskChip != 'all' || _taskTimeMode != 'all' || kw.isNotEmpty;
 
+    final doneTaskCount = s.tasks.where((t) => !t.isDeleted && t.trangThai == 'Hoàn thành').length;
     final filtered = s.tasks.where((t) {
+      if (t.isDeleted) return false;
+      if (_hideCompletedTasks && _taskChip != 'done' && t.trangThai == 'Hoàn thành') return false;
       if (_selectedGroup != 'Tất cả' && t.nhomCongViec != _selectedGroup) return false;
       final subs = s.subtasksFor(t.id);
 
@@ -1575,6 +1605,36 @@ class _HomeScreenState extends State<HomeScreen> {
                     label: Text(activeCount > 0 ? 'Lọc ($activeCount)' : 'Lọc'),
                   );
                 },
+              ),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+          child: Row(
+            children: [
+              FilterChip(
+                visualDensity: VisualDensity.compact,
+                avatar: Icon(
+                  _hideCompletedTasks ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                  size: 15,
+                ),
+                label: Text(
+                  _hideCompletedTasks && doneTaskCount > 0
+                      ? 'Đang ẩn việc đã xong ($doneTaskCount)'
+                      : 'Ẩn việc đã xong',
+                  style: const TextStyle(fontSize: 12),
+                ),
+                selected: _hideCompletedTasks,
+                onSelected: (v) => setState(() {
+                  _hideCompletedTasks = v;
+                  if (v && _taskChip == 'done') _taskChip = 'all';
+                }),
+              ),
+              const Spacer(),
+              Text(
+                '${filtered.length} công việc',
+                style: const TextStyle(fontSize: 12, color: Color(0xFF64748B)),
               ),
             ],
           ),
@@ -2142,15 +2202,67 @@ class _HomeScreenState extends State<HomeScreen> {
               SwitchListTile(
                 secondary: const Icon(Icons.notifications_active_outlined, color: Color(0xFFD97706)),
                 title: const Text('Nhắc lịch họp & hạn công việc'),
-                subtitle: const Text('Đổ chuông thông báo nền trước giờ họp & trước 1 giờ đến hạn việc'),
+                subtitle: const Text('Thông báo chính xác trước giờ họp, đúng giờ họp & trước 1 giờ đến hạn'),
                 value: s.notificationsEnabled,
                 onChanged: (v) => s.toggleNotifications(v),
               ),
+              SwitchListTile(
+                secondary: const Icon(Icons.today_outlined, color: Color(0xFF2563EB)),
+                title: const Text('Rà soát công việc hằng ngày'),
+                subtitle: const Text('Tự gửi thông báo tổng hợp mỗi ngày — bấm vào mở Rà soát công việc'),
+                value: s.dailyReviewEnabled,
+                onChanged: s.notificationsEnabled
+                    ? (v) => s.updateDailyReviewSettings(enabled: v)
+                    : null,
+              ),
+              ListTile(
+                leading: const Icon(Icons.access_time, color: Color(0xFF2563EB)),
+                title: const Text('Giờ gửi thông báo rà soát hằng ngày'),
+                subtitle: Text('Đang đặt: ${s.dailyReviewTime} mỗi ngày'),
+                trailing: const Icon(Icons.edit_outlined, size: 18),
+                enabled: s.notificationsEnabled && s.dailyReviewEnabled,
+                onTap: () async {
+                  final parts = s.dailyReviewTime.split(':');
+                  final init = TimeOfDay(
+                    hour: parts.isNotEmpty ? (int.tryParse(parts[0]) ?? 7) : 7,
+                    minute: parts.length > 1 ? (int.tryParse(parts[1]) ?? 30) : 30,
+                  );
+                  final picked = await showTimePicker(
+                    context: context,
+                    initialTime: init,
+                    builder: (c, child) => MediaQuery(
+                      data: MediaQuery.of(c).copyWith(alwaysUse24HourFormat: true),
+                      child: child!,
+                    ),
+                  );
+                  if (picked != null) {
+                    final hhmm =
+                        '${picked.hour.toString().padLeft(2, '0')}:${picked.minute.toString().padLeft(2, '0')}';
+                    await s.updateDailyReviewSettings(timeHhmm: hhmm);
+                    if (context.mounted) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text('Đã đặt lịch rà soát hằng ngày lúc $hhmm')),
+                      );
+                    }
+                  }
+                },
+              ),
               ListTile(
                 leading: const Icon(Icons.notification_add_outlined),
-                title: const Text('Gửi thông báo thử ngay'),
+                title: const Text('Kiểm tra & gửi thông báo thử (mở Rà soát)'),
+                subtitle: const Text('Cấp quyền báo thức chính xác & xem số lịch nhắc đang chờ'),
                 trailing: const Icon(Icons.chevron_right),
-                onTap: () => NotificationService.instance.showTestNotification(),
+                onTap: () async {
+                  await NotificationService.instance.ensurePermissions();
+                  await s.rescheduleNotifications();
+                  final cnt = await NotificationService.instance.getPendingCount();
+                  await NotificationService.instance.showTestNotification(payload: 'review');
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text('Đã gửi thông báo thử • Hiện có $cnt lịch nhắc đang chờ trong hệ thống.')),
+                    );
+                  }
+                },
               ),
               const Divider(height: 1),
               SwitchListTile(

@@ -34,6 +34,7 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
   int _filterMonth = DateTime.now().month;
   int _filterQuarter = ((DateTime.now().month - 1) ~/ 3) + 1;
   String _filterType = 'Tất cả';
+  bool _hideCompletedSchedules = false;
 
   @override
   void initState() {
@@ -766,8 +767,10 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
     final weekStart = today.subtract(Duration(days: today.weekday - 1));
     final weekEnd = weekStart.add(const Duration(days: 6));
 
+    final doneScheduleCount = s.schedules.where((sc) => !sc.isDeleted && sc.trangThai == 'Đã xong').length;
     final filtered = s.schedules.where((sc) {
       if (sc.isDeleted) return false;
+      if (_hideCompletedSchedules && sc.trangThai == 'Đã xong') return false;
       if (_filterType != 'Tất cả' && sc.loai != _filterType) return false;
       if (_quickScope == 'week') {
         final dt = DateTime.tryParse(sc.ngay);
@@ -861,6 +864,20 @@ class _ScheduleScreenState extends State<ScheduleScreen> {
                         }),
                       ),
                     ),
+                  FilterChip(
+                    avatar: Icon(
+                      _hideCompletedSchedules ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                      size: 15,
+                    ),
+                    label: Text(
+                      _hideCompletedSchedules && doneScheduleCount > 0
+                          ? 'Đang ẩn đã xong ($doneScheduleCount)'
+                          : 'Ẩn đã xong',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                    selected: _hideCompletedSchedules,
+                    onSelected: (v) => setState(() => _hideCompletedSchedules = v),
+                  ),
                 ],
               ),
             ),

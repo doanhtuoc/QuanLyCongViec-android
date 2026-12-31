@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
@@ -22,6 +23,8 @@ class SupabaseService extends ChangeNotifier {
   static const _kGeminiModelsTs = 'qlcv_gemini_models_ts';
   static const _kSavedRecs = 'qlcv_saved_recordings';
   static const _kNotifEnabled = 'qlcv_notif_enabled';
+  static const _kDailyReviewEnabled = 'qlcv_daily_review_enabled';
+  static const _kDailyReviewTime = 'qlcv_daily_review_time';
 
   String url = '';
   String anonKey = '';
@@ -45,6 +48,8 @@ class SupabaseService extends ChangeNotifier {
   List<DailyNoteItem> notes = [];
   List<ScheduleItem> schedules = [];
   bool notificationsEnabled = true;
+  bool dailyReviewEnabled = true;
+  String dailyReviewTime = '07:30';
   List<SavedRecordingItem> savedRecordings = [];
 
   bool get isAuthenticated => isDemo || (accessToken.isNotEmpty && url.isNotEmpty && anonKey.isNotEmpty);
@@ -60,6 +65,8 @@ class SupabaseService extends ChangeNotifier {
     isDemo = prefs.getBool(_kDemo) ?? false;
     isDark = prefs.getBool(_kDark) ?? false;
     notificationsEnabled = prefs.getBool(_kNotifEnabled) ?? true;
+    dailyReviewEnabled = prefs.getBool(_kDailyReviewEnabled) ?? true;
+    dailyReviewTime = prefs.getString(_kDailyReviewTime) ?? '07:30';
     geminiApiKey = prefs.getString(_kGeminiKey) ?? '';
     geminiModel = normalizeGeminiModel(prefs.getString(_kGeminiModel));
     geminiModelsUpdatedAtMs = prefs.getInt(_kGeminiModelsTs) ?? 0;
@@ -452,6 +459,26 @@ class SupabaseService extends ChangeNotifier {
     return out;
   }
 
+  void _pushInBackground(Future<void> Function() action, {String errPrefix = 'Lỗi đồng bộ Cloud'}) {
+    if (isDemo) return;
+    unawaited(() async {
+      try {
+        await action();
+        if (lastError != null && lastError!.startsWith(errPrefix)) {
+          lastError = null;
+          notifyListeners();
+        }
+      } catch (e) {
+        lastError = '$errPrefix: $e';
+        notifyListeners();
+      }
+    }());
+  }
+
+  void _rescheduleInBackground() {
+    unawaited(rescheduleNotifications());
+  }
+
   Future<void> upsertTask(TaskItem task) async {
     final idx = tasks.indexWhere((t) => t.id == task.id);
     if (idx >= 0) {
@@ -460,12 +487,15 @@ class SupabaseService extends ChangeNotifier {
       tasks.insert(0, task);
     }
     notifyListeners();
-    if (isDemo) return;
-    await _request(
-      'POST',
-      '/rest/v1/nhiem_vu?on_conflict=id',
-      extraHeaders: {'Prefer': 'resolution=merge-duplicates,return=minimal'},
-      body: [task.toSupabaseMap()],
+    _rescheduleInBackground();
+    _pushInBackground(
+      () => _request(
+        'POST',
+        '/rest/v1/nhiem_vu?on_conflict=id',
+        extraHeaders: {'Prefer': 'resolution=merge-duplicates,return=minimal'},
+        body: [task.toSupabaseMap()],
+      ),
+      errPrefix: 'Chưa đồng bộ được Công việc lên Cloud',
     );
   }
 
@@ -475,12 +505,15 @@ class SupabaseService extends ChangeNotifier {
     tasks[idx].isDeleted = true;
     tasks.removeAt(idx);
     notifyListeners();
-    if (isDemo) return;
-    await _request(
-      'PATCH',
-      '/rest/v1/nhiem_vu?id=eq.$taskId',
-      extraHeaders: {'Prefer': 'return=minimal'},
-      body: {'is_deleted': true, 'updated_at': DateTime.now().toUtc().toIso8601String()},
+    _rescheduleInBackground();
+    _pushInBackground(
+      () => _request(
+        'PATCH',
+        '/rest/v1/nhiem_vu?id=eq.$taskId',
+        extraHeaders: {'Prefer': 'return=minimal'},
+        body: {'is_deleted': true, 'updated_at': DateTime.now().toUtc().toIso8601String()},
+      ),
+      errPrefix: 'Chưa đồng bộ được lệnh xóa Công việc',
     );
   }
 
@@ -492,29 +525,31 @@ class SupabaseService extends ChangeNotifier {
       subtasks.add(sub);
     }
     notifyListeners();
-    if (!isDemo) {
-      await _request(
+    await _recalcParentProgress(sub.nhiemVuId);
+    _pushInBackground(
+      () => _request(
         'POST',
         '/rest/v1/buoc_nho?on_conflict=id',
         extraHeaders: {'Prefer': 'resolution=merge-duplicates,return=minimal'},
         body: [sub.toSupabaseMap()],
-      );
-    }
-    await _recalcParentProgress(sub.nhiemVuId);
+      ),
+      errPrefix: 'Chưa đồng bộ được Bước nhỏ lên Cloud',
+    );
   }
 
   Future<void> deleteSubtask(SubtaskItem sub) async {
     subtasks.removeWhere((s) => s.id == sub.id);
     notifyListeners();
-    if (!isDemo) {
-      await _request(
+    await _recalcParentProgress(sub.nhiemVuId);
+    _pushInBackground(
+      () => _request(
         'PATCH',
         '/rest/v1/buoc_nho?id=eq.${sub.id}',
         extraHeaders: {'Prefer': 'return=minimal'},
         body: {'is_deleted': true, 'updated_at': DateTime.now().toUtc().toIso8601String()},
-      );
-    }
-    await _recalcParentProgress(sub.nhiemVuId);
+      ),
+      errPrefix: 'Chưa đồng bộ được lệnh xóa Bước nhỏ',
+    );
   }
 
   Future<void> _recalcParentProgress(String taskId) async {
@@ -553,12 +588,14 @@ class SupabaseService extends ChangeNotifier {
       await upsertTask(t);
     }
     notifyListeners();
-    if (isDemo) return;
-    await _request(
-      'POST',
-      '/rest/v1/nhat_ky_ket_qua?on_conflict=id',
-      extraHeaders: {'Prefer': 'resolution=merge-duplicates,return=minimal'},
-      body: [log.toSupabaseMap()],
+    _pushInBackground(
+      () => _request(
+        'POST',
+        '/rest/v1/nhat_ky_ket_qua?on_conflict=id',
+        extraHeaders: {'Prefer': 'resolution=merge-duplicates,return=minimal'},
+        body: [log.toSupabaseMap()],
+      ),
+      errPrefix: 'Chưa đồng bộ được Nhật ký kết quả',
     );
   }
 
@@ -574,24 +611,28 @@ class SupabaseService extends ChangeNotifier {
       return b.ngayGhi.compareTo(a.ngayGhi);
     });
     notifyListeners();
-    if (isDemo) return;
-    await _request(
-      'POST',
-      '/rest/v1/ghi_chu?on_conflict=id',
-      extraHeaders: {'Prefer': 'resolution=merge-duplicates,return=minimal'},
-      body: [note.toSupabaseMap()],
+    _pushInBackground(
+      () => _request(
+        'POST',
+        '/rest/v1/ghi_chu?on_conflict=id',
+        extraHeaders: {'Prefer': 'resolution=merge-duplicates,return=minimal'},
+        body: [note.toSupabaseMap()],
+      ),
+      errPrefix: 'Chưa đồng bộ được Ghi chú lên Cloud',
     );
   }
 
   Future<void> deleteNote(String noteId) async {
     notes.removeWhere((n) => n.id == noteId);
     notifyListeners();
-    if (isDemo) return;
-    await _request(
-      'PATCH',
-      '/rest/v1/ghi_chu?id=eq.$noteId',
-      extraHeaders: {'Prefer': 'return=minimal'},
-      body: {'is_deleted': true, 'updated_at': DateTime.now().toUtc().toIso8601String()},
+    _pushInBackground(
+      () => _request(
+        'PATCH',
+        '/rest/v1/ghi_chu?id=eq.$noteId',
+        extraHeaders: {'Prefer': 'return=minimal'},
+        body: {'is_deleted': true, 'updated_at': DateTime.now().toUtc().toIso8601String()},
+      ),
+      errPrefix: 'Chưa đồng bộ được lệnh xóa Ghi chú',
     );
   }
 
@@ -604,22 +645,39 @@ class SupabaseService extends ChangeNotifier {
     }
   }
 
-
   Future<void> rescheduleNotifications() async {
     await NotificationService.instance.rescheduleAll(
       tasks: tasks,
       subtasks: subtasks,
       schedules: schedules,
       enabled: notificationsEnabled,
+      dailyReviewEnabled: dailyReviewEnabled,
+      dailyReviewTime: dailyReviewTime,
     );
   }
 
   Future<void> toggleNotifications(bool enabled) async {
     notificationsEnabled = enabled;
+    notifyListeners();
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool(_kNotifEnabled, enabled);
+    if (enabled) {
+      await NotificationService.instance.ensurePermissions();
+    }
     await rescheduleNotifications();
+  }
+
+  Future<void> updateDailyReviewSettings({bool? enabled, String? timeHhmm}) async {
+    if (enabled != null) dailyReviewEnabled = enabled;
+    if (timeHhmm != null && timeHhmm.trim().isNotEmpty) dailyReviewTime = timeHhmm.trim();
     notifyListeners();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(_kDailyReviewEnabled, dailyReviewEnabled);
+    await prefs.setString(_kDailyReviewTime, dailyReviewTime);
+    if (notificationsEnabled && dailyReviewEnabled) {
+      await NotificationService.instance.ensurePermissions();
+    }
+    await rescheduleNotifications();
   }
 
   List<ScheduleItem> upcomingSchedules({int days = 3}) {
@@ -641,20 +699,7 @@ class SupabaseService extends ChangeNotifier {
   }
 
   Future<void> upsertSchedule(ScheduleItem item) async {
-    if (!isDemo) {
-      final payload = item.toSupabaseMap();
-      if (userId.isNotEmpty) payload['owner_id'] = userId;
-      try {
-        await _request(
-          'POST',
-          '/rest/v1/lich_cong_tac?on_conflict=id',
-          body: [payload],
-          extraHeaders: {'Prefer': 'resolution=merge-duplicates,return=minimal'},
-        );
-      } catch (e) {
-        lastError = 'Chưa đồng bộ được Lịch công tác lên Cloud (kiểm tra đã chạy supabase_schema.sql v2.5 chưa): $e';
-      }
-    }
+    // 1. Cập nhật ngay trên bộ nhớ & giao diện (phản hồi tức thì)
     final idx = schedules.indexWhere((x) => x.id == item.id);
     if (idx >= 0) {
       schedules[idx] = item;
@@ -665,8 +710,21 @@ class SupabaseService extends ChangeNotifier {
       final c = a.ngay.compareTo(b.ngay);
       return c != 0 ? c : a.gioBatDau.compareTo(b.gioBatDau);
     });
-    await rescheduleNotifications();
     notifyListeners();
+
+    // 2. Đặt lịch thông báo & đồng bộ Supabase chạy ngầm không làm đơ giao diện
+    _rescheduleInBackground();
+    final payload = item.toSupabaseMap();
+    if (userId.isNotEmpty) payload['owner_id'] = userId;
+    _pushInBackground(
+      () => _request(
+        'POST',
+        '/rest/v1/lich_cong_tac?on_conflict=id',
+        body: [payload],
+        extraHeaders: {'Prefer': 'resolution=merge-duplicates,return=minimal'},
+      ),
+      errPrefix: 'Chưa đồng bộ được Lịch công tác lên Cloud',
+    );
   }
 
   Future<void> deleteSchedule(String scheduleId) async {
@@ -674,17 +732,17 @@ class SupabaseService extends ChangeNotifier {
     if (idx < 0) return;
     schedules[idx].isDeleted = true;
     final removed = schedules.removeAt(idx);
-    if (!isDemo) {
-      try {
-        await _request(
-          'PATCH',
-          '/rest/v1/lich_cong_tac?id=eq.${removed.id}',
-          body: {'is_deleted': true, 'updated_at': DateTime.now().toUtc().toIso8601String()},
-        );
-      } catch (_) {}
-    }
-    await rescheduleNotifications();
     notifyListeners();
+
+    _rescheduleInBackground();
+    _pushInBackground(
+      () => _request(
+        'PATCH',
+        '/rest/v1/lich_cong_tac?id=eq.${removed.id}',
+        body: {'is_deleted': true, 'updated_at': DateTime.now().toUtc().toIso8601String()},
+      ),
+      errPrefix: 'Chưa đồng bộ được lệnh xóa Lịch công tác',
+    );
   }
 
   void _loadDemoData() {
